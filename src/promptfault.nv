@@ -1,0 +1,122 @@
+// promptfault.nv — what a prompt could not be built as.
+//
+// Every body here is a `todo()`; the signatures are the design.
+//
+// THE FAULTS ARE ABOUT AUTHORING, NOT ABOUT RUNNING.  Nothing in this
+// package talks to a model, so nothing here can be a rate limit, a
+// timeout or a refusal.  Every fault is something wrong with the
+// prompt as a value — a variable nobody bound, a budget nothing fits
+// in, a conversation whose turns are in an order no chat template can
+// render — and every one of them is a thing a caller can fix before it
+// spends a token.
+//
+// That is the whole argument for a prompt package that performs
+// nothing: the failures move from a provider's error response, where
+// they cost money and arrive asynchronously, to a `Result` at the point
+// the prompt was assembled.
+
+// What a prompt could not be built as.
+//
+// ```novo
+// use promptfault
+//
+// fn main() [io]
+//     let f = PromptUnboundVariable("user_name")
+//     println(f.message())
+// ```
+pub enum PromptFault
+    // A template names a variable and the bindings do not supply it.
+    // `promptmpl.missing` lists them all at once, because a template
+    // with four unbound variables should not take four attempts to
+    // fill.
+    PromptUnboundVariable(name: Str)
+    // A placeholder that never closes: a `{{` with no `}}` after it.
+    // `at` is the character offset, because the usual cause is a
+    // template assembled from strings and the offset is what says
+    // which one.
+    PromptUnclosedPlaceholder(at: Int)
+    // A placeholder whose name is empty or holds a character a name
+    // may not: `{{}}`, `{{ a b }}`.  The names this package accepts
+    // are in `promptmpl.is_variable_name`, and they are deliberately
+    // narrower than Jinja's — an expression in a placeholder is a
+    // template language, and this is not one.
+    PromptBadVariableName(name: Str)
+    // A budget no conversation could fit in: at or below zero, or
+    // smaller than the overhead the chat template itself costs.
+    PromptBadBudget(budget: Int)
+    // A conversation that does not fit its budget and that the chosen
+    // strategy could not make fit.  `want` is what it counts and
+    // `budget` is what there was — both, because "it did not fit" with
+    // no numbers is a message that sends somebody to add logging.
+    //
+    // Reached when what is left after truncation is still too large:
+    // a system message longer than the budget, or a head-and-tail
+    // whose two ends already exceed it.
+    PromptDoesNotFit(want: Int, budget: Int)
+    // A truncation that would have removed every turn.  A prompt of
+    // nothing is not a prompt, and a caller that got one back would
+    // send an empty request and be charged for the system message it
+    // thought it had.
+    PromptNothingLeft
+    // A conversation with no message in it at all.
+    PromptEmptyConversation
+    // A conversation with more than one system message, or one that is
+    // not first.  Every chat family puts the system message at the
+    // front and none of them defines a second one; a caller that has
+    // two has appended where it meant to replace.
+    PromptSystemNotFirst(at: Int)
+    // A tool message with no assistant tool call before it.  A tool
+    // result answers a call, and a transcript where one appears
+    // without the other renders into something the model was never
+    // trained on.
+    PromptOrphanToolResult(at: Int)
+    // A chat family that cannot represent a role this conversation
+    // uses.  Mistral's instruct format has no system turn and no tool
+    // turn of its own — `promptchat` says what it does with each, and
+    // this is what it answers when the answer would be to invent
+    // something.
+    PromptRoleNotRenderable(family: Str, role: Str)
+    // A summarise-slot truncation with no summary supplied.  The
+    // strategy takes the summary as an argument because writing one
+    // takes a model, which this package does not have.
+    PromptNoSummary
+
+// The rule every `PromptFault` is printed by: say what is missing, and
+// name it.
+//
+// `Result<T, E>` requires `E: Error` (SPEC § 3.4), so this impl is what
+// makes every fallible signature in the package spellable — it exists
+// whether or not an interface release has anything to say yet.
+impl Error for PromptFault
+    fn message(self) -> Str
+        match self
+            PromptUnboundVariable(name)           => "no value for '${name}'"
+            PromptUnclosedPlaceholder(at)         => "a placeholder opened at ${at} and never closed"
+            PromptBadVariableName(name)           => "'${name}' is not a variable name"
+            PromptBadBudget(budget)               => "a budget of ${budget} token(s)"
+            PromptDoesNotFit(want, budget)        => "${want} token(s) into a budget of ${budget}"
+            PromptNothingLeft                     => "a truncation that would leave no turn at all"
+            PromptEmptyConversation               => "a conversation with no message in it"
+            PromptSystemNotFirst(at)              => "a system message at position ${at}"
+            PromptOrphanToolResult(at)            => "a tool result at ${at} answers no call"
+            PromptRoleNotRenderable(family, role) => "${family} has no ${role} turn"
+            PromptNoSummary                       => "a summarise-slot truncation with no summary"
+
+// Whether the fault is in the template or the conversation the caller
+// wrote, rather than in how much of it there was.
+//
+// True for everything but `PromptDoesNotFit` and `PromptNothingLeft`,
+// which are what a long conversation eventually produces however
+// correctly it was built.  The split a serving loop wants: an
+// authoring fault should fail the request, and a fitting fault should
+// drop more and try again.
+//
+// ```novo
+// use promptfault
+//
+// fn main() [io]
+//     println("${promptfault.is_authoring(PromptDoesNotFit(9000, 4096))}")
+//     // : false
+// ```
+pub fn is_authoring(f: PromptFault) -> Bool
+    todo("prompt-nv.promptfault.is_authoring")

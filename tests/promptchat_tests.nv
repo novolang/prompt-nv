@@ -1,0 +1,368 @@
+// promptchat_tests.nv — the API suite for the chat families and the
+// token budget: the markers each family was trained on, what Mistral
+// does without a system turn, the counter the caller supplies, the
+// per-turn overhead a budget forgets, and the three truncation
+// strategies.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: prompt-nv.<module>.<fn>`.
+//
+// WHERE THE STRINGS COME FROM.  The three families' markers are their
+// own published chat templates: ChatML's `<|im_start|>` and
+// `<|im_end|>`, Llama 3's `<|start_header_id|>`, `<|end_header_id|>`
+// and `<|eot_id|>`, and Mistral's `[INST]` and `[/INST]` with `<s>` and
+// `</s>`.  They are asserted as substrings of a render rather than as
+// whole strings, because the whitespace between them differs by
+// checkpoint and this package matches the family rather than any one
+// model's exact spacing.
+//
+// THE COUNTER IS A NAMED FUNCTION, `by_word`, and that is the point of
+// the design rather than a convenience for the suite: a lambda that
+// becomes a value is refused at `@tier(embedded)`, and a package whose
+// callbacks are named works at every tier its consumers do.  `by_word`
+// is not a tokenizer and the suite does not pretend it is — what is
+// being asserted is the SHAPE of the budget arithmetic, and the
+// reference run that arrives with the bodies asserts the numbers
+// against a real one.
+//
+// THE REFERENCE IMPLEMENTATION IS THE ORACLE, and it arrives beside
+// this file as a generated run: `transformers`' `apply_chat_template`
+// over the published ChatML, Llama-3 and Mistral templates, with the
+// same conversations, compared string for string; and `tiktoken` and
+// `tokenizers` counts compared with `convo_tokens` over a corpus of
+// real transcripts.
+
+use std.test
+use std.str
+use promptmsg
+use promptchat
+use promptbudget
+use promptfault
+
+// A counter that is not a tokenizer, named so it can be passed at
+// every tier.
+fn by_word(s: Str) -> Int
+    list.len(str.split(s, " "))
+
+// A counter that answers one per character, for the arithmetic that
+// wants a counter with no word boundaries in it.
+fn by_char(s: Str) -> Int
+    str.len(s)
+
+fn chat() -> PromptConvo
+    promptmsg.convo([promptmsg.system_message("be terse"),
+                     promptmsg.user("hello"),
+                     promptmsg.assistant("hi"),
+                     promptmsg.user("and again")])
+
+@test
+fn test_each_family_renders_the_markers_its_model_was_trained_on() [io]
+    test.case("the families have names and they parse back")
+    test.assert(promptchat.family_name(PromptChatMl) == "chatml")
+    test.assert(promptchat.family_name(PromptLlama3) == "llama3")
+    test.assert(promptchat.family_name(PromptMistral) == "mistral")
+    test.assert(promptchat.family_name(PromptChatRaw) == "raw")
+    test.assert(list.len(promptchat.known_families()) == 4)
+    match promptchat.family_of_name("llama3")
+        Some(f) => test.assert(promptchat.family_name(f) == "llama3")
+        None    => test.fail("llama3 parsed as nothing")
+    test.assert_none(promptchat.family_of_name("alpaca"))
+
+    test.case("ChatML wraps every turn in im_start and im_end")
+    match promptchat.render_chat(PromptChatMl, chat(), false)
+        Err(f) => test.fail(f.message())
+        Ok(s)  =>
+            test.assert(str.contains(s, "<|im_start|>"))
+            test.assert(str.contains(s, "<|im_end|>"))
+            test.assert(str.contains(s, "system"))
+            test.assert(str.contains(s, "be terse"))
+
+    test.case("Llama 3 uses header ids and an end-of-turn token")
+    match promptchat.render_chat(PromptLlama3, chat(), false)
+        Err(f) => test.fail(f.message())
+        Ok(s)  =>
+            test.assert(str.contains(s, "<|start_header_id|>"))
+            test.assert(str.contains(s, "<|end_header_id|>"))
+            test.assert(str.contains(s, "<|eot_id|>"))
+
+    test.case("Mistral uses INST brackets")
+    match promptchat.render_chat(PromptMistral, chat(), false)
+        Err(f) => test.fail(f.message())
+        Ok(s)  =>
+            test.assert(str.contains(s, "[INST]"))
+            test.assert(str.contains(s, "[/INST]"))
+
+    test.case("and raw has no markers at all, which is what a base model is")
+    match promptchat.render_chat(PromptChatRaw, chat(), false)
+        Err(f) => test.fail(f.message())
+        Ok(s)  =>
+            test.assert(str.contains(s, "<|im_start|>") == false)
+            test.assert(str.contains(s, "[INST]") == false)
+            test.assert(str.contains(s, "hello"))
+
+    test.case("the sequence tokens are what a caller must not add twice")
+    // Adding a beginning-of-sequence token that the tokenizer also
+    // adds measurably degrades a model's first reply, and it is a real
+    // and common mistake.
+    test.assert(promptchat.bos_token(PromptLlama3) == "<|begin_of_text|>")
+    test.assert(promptchat.bos_token(PromptMistral) == "<s>")
+    test.assert(promptchat.bos_token(PromptChatMl) == "")
+    test.assert(promptchat.eos_token(PromptChatMl) == "<|im_end|>")
+    test.assert(promptchat.eos_token(PromptLlama3) == "<|eot_id|>")
+    test.assert(promptchat.eos_token(PromptMistral) == "</s>")
+    test.assert(promptchat.eos_token(PromptChatRaw) == "")
+
+@test
+fn test_the_generation_prompt_is_not_cosmetic() [io]
+    test.case("set, the render ends with an assistant turn opening")
+    // So the model's next token is the start of its reply.  Clear, a
+    // model given a closed conversation will often open a new user
+    // turn and answer itself.
+    match promptchat.render_chat(PromptChatMl, chat(), true)
+        Err(f)      => test.fail(f.message())
+        Ok(with_it) =>
+            match promptchat.render_chat(PromptChatMl, chat(), false)
+                Err(f)      => test.fail(f.message())
+                Ok(without) =>
+                    test.assert(str.len(with_it) > str.len(without))
+                    test.assert(str.contains(with_it, promptchat.generation_prefix(PromptChatMl)))
+
+    test.case("and the prefix is a value rather than a description of one")
+    test.assert(promptchat.generation_prefix(PromptChatMl) != "")
+    test.assert(promptchat.generation_prefix(PromptLlama3) != "")
+
+@test
+fn test_mistral_has_no_system_turn_and_does_what_its_own_template_does() [io]
+    test.case("three families have a system turn and Mistral does not")
+    test.assert(promptchat.family_handles(PromptChatMl, PromptSystem))
+    test.assert(promptchat.family_handles(PromptLlama3, PromptSystem))
+    test.assert(promptchat.family_handles(PromptMistral, PromptSystem) == false)
+
+    test.case("a system message under Mistral is PREPENDED and not refused")
+    // Which is what Mistral's own template does.  Inventing a system
+    // turn it was not trained on would be worse than folding it in.
+    match promptchat.render_chat(PromptMistral, chat(), false)
+        Err(f) => test.fail(f.message())
+        Ok(s)  => test.assert(str.contains(s, "be terse"))
+
+    test.case("a tool turn under Mistral IS refused, because there is nothing to fold it into")
+    let with_tool = promptmsg.convo([promptmsg.user("weather?"),
+                                     promptmsg.assistant("calling"),
+                                     promptmsg.tool_result("get_weather", "call_1", "17C")])
+    test.assert(promptchat.family_handles(PromptMistral, PromptTool) == false)
+    match promptchat.render_chat(PromptMistral, with_tool, false)
+        Ok(s)  => test.fail("a Mistral render with a tool turn: ${str.len(s)} chars")
+        Err(f) => test.assert(promptfault.is_authoring(f))
+
+    test.case("and ChatML and Llama 3 render one")
+    test.assert(promptchat.family_handles(PromptChatMl, PromptTool))
+    test.assert(promptchat.family_handles(PromptLlama3, PromptTool))
+    match promptchat.render_chat(PromptChatMl, with_tool, false)
+        Ok(s)  => test.assert(str.contains(s, "17C"))
+        Err(f) => test.fail(f.message())
+
+    test.case("a conversation that does not check is caught before it renders")
+    match promptchat.render_chat(PromptChatMl, promptmsg.empty_convo(), false)
+        Ok(s)  => test.fail("an empty conversation rendered to ${str.len(s)} chars")
+        Err(f) => test.assert(promptfault.is_authoring(f))
+
+@test
+fn test_a_gguf_template_is_recognised_or_handed_to_a_template_engine() [io]
+    test.case("the three known templates are recognised by their markers")
+    // The great majority of published checkpoints carry one of three
+    // templates with cosmetic differences, so the common case never
+    // needs a template engine at all.
+    match promptchat.family_of_template("{% for message in messages %}<|im_start|>{{ message['role'] }}")
+        Some(f) => test.assert(promptchat.family_name(f) == "chatml")
+        None    => test.fail("a ChatML template was not recognised")
+    match promptchat.family_of_template("<|start_header_id|>{{ message['role'] }}<|end_header_id|>")
+        Some(f) => test.assert(promptchat.family_name(f) == "llama3")
+        None    => test.fail("a Llama 3 template was not recognised")
+    match promptchat.family_of_template("{{ bos_token }}[INST] {{ message['content'] }} [/INST]")
+        Some(f) => test.assert(promptchat.family_name(f) == "mistral")
+        None    => test.fail("a Mistral template was not recognised")
+
+    test.case("and one it does not know is None rather than a guess")
+    // A template half-recognised and rendered with the wrong markers
+    // is worse than one declined.
+    test.assert_none(promptchat.family_of_template("{% for m in messages %}### {{ m.role }}"))
+
+    test.case("the messages variable is the JSON array a chat template indexes into")
+    match promptchat.jinja_messages(chat())
+        Err(f) => test.fail(f.message())
+        Ok(j)  =>
+            test.assert(str.contains(j, "role"))
+            test.assert(str.contains(j, "content"))
+            test.assert(str.contains(j, "assistant"))
+
+    test.case("and the four bindings llama.cpp supplies are the seam to tera-nv")
+    match promptchat.jinja_variables(PromptLlama3, chat(), true)
+        Err(f) => test.fail(f.message())
+        Ok(vs) =>
+            test.assert(list.len(vs) == 4)
+            var saw_messages = false
+            var saw_flag = false
+            for v in vs
+                if v.name == "messages"
+                    saw_messages = true
+                if v.name == "add_generation_prompt"
+                    saw_flag = true
+                    test.assert(v.value == "true")
+            test.assert(saw_messages)
+            test.assert(saw_flag)
+
+@test
+fn test_the_bridge_to_the_standard_library_loses_something_and_says_so() [io]
+    test.case("a system message and user turns cross intact")
+    let simple = promptmsg.convo([promptmsg.system_message("be terse"),
+                                  promptmsg.user("hello"),
+                                  promptmsg.user("and again")])
+    match promptchat.to_llm_system(simple)
+        Ok(s)  => test.assert(s == "be terse")
+        Err(f) => test.fail(f.message())
+    match promptchat.to_llm_turns(simple)
+        Ok(ts) => test.assert(list.len(ts) == 2 and ts[0] == "hello")
+        Err(f) => test.fail(f.message())
+    test.assert(list.len(promptchat.llm_bridge_loses(simple)) == 0)
+
+    test.case("a conversation with no system message crosses with an empty one")
+    match promptchat.to_llm_system(promptmsg.convo([promptmsg.user("hi")]))
+        Ok(s)  => test.assert(s == "")
+        Err(f) => test.fail(f.message())
+
+    test.case("and an assistant or a tool turn does not cross at all")
+    // `std.llm` is handle-based: the session keeps its own history, so
+    // replaying an assistant turn would ask the model to answer its
+    // own reply, and a tool turn has no representation in the module
+    // at all.  A function rather than a paragraph, so a caller can
+    // assert on it.
+    let lost = promptchat.llm_bridge_loses(chat())
+    test.assert(list.len(lost) > 0)
+    match promptchat.to_llm_turns(chat())
+        Ok(ts) => test.assert(list.len(ts) == 2)
+        Err(f) => test.fail(f.message())
+
+@test
+fn test_a_message_costs_more_than_its_text() [io]
+    test.case("a raw render has no per-turn overhead and a marked one does")
+    // The arithmetic a budget gets wrong: counting `message.text`
+    // alone under-counts by the family's markers, every turn, in the
+    // same direction.
+    match promptbudget.turn_overhead(PromptChatRaw, PromptUser, by_char)
+        Ok(n)  => test.assert(n == 0)
+        Err(f) => test.fail(f.message())
+    match promptbudget.turn_overhead(PromptChatMl, PromptUser, by_char)
+        Ok(n)  => test.assert(n > 0)
+        Err(f) => test.fail(f.message())
+
+    test.case("so one message costs its text plus its markers")
+    match promptbudget.message_tokens(PromptChatMl, promptmsg.user("hello"), by_char)
+        Err(f) => test.fail(f.message())
+        Ok(n)  =>
+            match promptbudget.turn_overhead(PromptChatMl, PromptUser, by_char)
+                Ok(o)  => test.assert(n == 5 + o)
+                Err(f) => test.fail(f.message())
+
+    test.case("and a whole conversation is every turn plus the family's own opening")
+    match promptbudget.convo_tokens(PromptChatMl, chat(), by_char)
+        Err(f)    => test.fail(f.message())
+        Ok(total) =>
+            match promptbudget.turn_tokens(PromptChatMl, chat(), by_char)
+                Err(f)  => test.fail(f.message())
+                Ok(per) =>
+                    test.assert(list.len(per) == 4)
+                    var sum = 0
+                    for n in per
+                        sum = sum + n
+                    test.assert(total >= sum)
+
+    test.case("the character counter is not a tokenizer and is named so")
+    test.assert(promptbudget.char_counter("hello") == 5)
+    test.assert(promptbudget.char_counter("") == 0)
+
+    test.case("and headroom is what is left for the model's reply")
+    // A context window holds the prompt AND the completion, so a
+    // request that fills it with prompt gets a one-token answer.
+    match promptbudget.headroom(PromptChatRaw, chat(), 10000, by_char)
+        Ok(h)  => test.assert(h > 0)
+        Err(f) => test.fail(f.message())
+    match promptbudget.headroom(PromptChatRaw, chat(), 1, by_char)
+        Ok(h)  => test.assert(h < 0)
+        Err(f) => test.fail(f.message())
+
+@test
+fn test_truncation_never_drops_the_system_message() [io]
+    test.case("the strategies have names and they parse back")
+    test.assert(promptbudget.strategy_name(PromptDropOldest) == "drop-oldest")
+    test.assert(promptbudget.strategy_name(PromptSummarySlot) == "summary-slot")
+    test.assert(promptbudget.strategy_name(PromptHeadTail) == "head-tail")
+    match promptbudget.strategy_of_name("head-tail")
+        Some(s) => test.assert(promptbudget.strategy_name(s) == "head-tail")
+        None    => test.fail("head-tail parsed as nothing")
+    test.assert_none(promptbudget.strategy_of_name("middle-out"))
+
+    test.case("a conversation that fits comes back unchanged")
+    match promptbudget.fits(PromptChatRaw, chat(), 10000, by_char)
+        Ok(ok) => test.assert(ok)
+        Err(f) => test.fail(f.message())
+    match promptbudget.fit(PromptChatRaw, chat(), 10000, PromptDropOldest, by_char)
+        Ok(c)  => test.assert(promptmsg.turn_count(c) == 4)
+        Err(f) => test.fail(f.message())
+
+    test.case("dropping the oldest keeps the system message and the recent turns")
+    match promptbudget.fit(PromptChatRaw, chat(), 25, PromptDropOldest, by_char)
+        Err(f) => test.fail(f.message())
+        Ok(c)  =>
+            test.assert(promptmsg.turn_count(c) < 4)
+            test.assert_some(promptmsg.system_of(c))
+            match promptmsg.last_of(c)
+                Some(m) => test.assert(m.text == "and again")
+                None    => test.fail("the last turn went missing")
+
+    test.case("and which turns it dropped is available before it drops them")
+    // The usual order: ask this, summarise those turns with a model,
+    // then fit_with_summary.
+    match promptbudget.dropped_by(PromptChatRaw, chat(), 25, PromptDropOldest, by_char)
+        Ok(ds) => test.assert(list.len(ds) > 0)
+        Err(f) => test.fail(f.message())
+
+    test.case("a summarise-slot needs a summary, and asking without one says so")
+    // Rather than falling back to dropping, because a caller that
+    // thought it was summarising and was quietly truncating would not
+    // find out from its output.
+    match promptbudget.fit(PromptChatRaw, chat(), 25, PromptSummarySlot, by_char)
+        Ok(c)  => test.fail("a summary-slot fit with ${promptmsg.turn_count(c)} turns and no summary")
+        Err(f) => test.assert(promptfault.is_authoring(f))
+
+    test.case("with one, the dropped middle becomes a user turn after the system message")
+    match promptbudget.fit_with_summary(PromptChatRaw, chat(), 40, "they said hello", by_char)
+        Err(f) => test.fail(f.message())
+        Ok(c)  =>
+            test.assert_some(promptmsg.system_of(c))
+            test.assert(promptmsg.turn_count(c) >= 2)
+
+    test.case("head and tail keeps both ends")
+    match promptbudget.fit_head_tail(PromptChatRaw, chat(), 40, 1, 1, by_char)
+        Err(f) => test.fail(f.message())
+        Ok(c)  =>
+            test.assert_some(promptmsg.system_of(c))
+            test.assert(promptmsg.turn_count(c) >= 2)
+
+    test.case("a budget at or below zero is not a budget")
+    match promptbudget.fit(PromptChatRaw, chat(), 0, PromptDropOldest, by_char)
+        Ok(c)  => test.fail("${promptmsg.turn_count(c)} turns into a budget of zero")
+        Err(f) => test.assert(promptfault.is_authoring(f))
+
+    test.case("and a system message that does not fit on its own stops, rather than being dropped")
+    // A model that loses its instructions halfway through a long
+    // conversation does not fail — it changes behaviour, which is far
+    // harder to notice.
+    match promptbudget.fit(PromptChatRaw, chat(), 3, PromptDropOldest, by_char)
+        Ok(c)  => test.fail("${promptmsg.turn_count(c)} turns into a budget of three")
+        Err(f) => test.assert(promptfault.is_authoring(f) == false)
+
+    test.case("the word counter is the shape, and the numbers come from a real tokenizer")
+    test.assert(by_word("a b c") == 3)
+    match promptbudget.convo_tokens(PromptChatRaw, chat(), by_word)
+        Ok(n)  => test.assert(n > 0)
+        Err(f) => test.fail(f.message())

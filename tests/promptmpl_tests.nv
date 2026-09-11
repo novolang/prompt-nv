@@ -1,0 +1,274 @@
+// promptmpl_tests.nv — the API suite for templates, roles and
+// conversations: single-pass substitution, the narrow variable names,
+// few-shot sets in both shapes, and the invariants every chat family
+// assumes.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: prompt-nv.<module>.<fn>`.
+//
+// WHERE THE NUMBERS AND STRINGS COME FROM.  The template behaviour is
+// this package's own and the suite states it directly; the single-pass
+// case is written out in full because it is the one property somebody
+// will be tempted to "improve" into a recursive expansion, and the
+// assertion is what stops them.
+//
+// The roles' spellings are the four every chat API uses on the wire,
+// and the conversation invariants — one system message, first; a tool
+// result after an assistant turn — are what every chat template
+// assumes and none of them states.
+//
+// THE REFERENCE IMPLEMENTATION IS THE ORACLE for the few-shot shape,
+// and it arrives beside this file as a generated run when the bodies
+// land: the same example sets rendered by `transformers`'
+// `apply_chat_template` over the three families, compared string for
+// string.
+
+use std.test
+use promptmsg
+use promptmpl
+use promptfault
+
+@test
+fn test_a_value_is_never_rescanned_for_placeholders() [io]
+    test.case("a template fills its holes")
+    let t = promptmpl.template(PromptUser, "hello {{name}}, welcome to {{place}}")
+    match promptmpl.render(t, [promptmpl.binding("name", "Ada"),
+                               promptmpl.binding("place", "Copenhagen")])
+        Ok(s)  => test.assert(s == "hello Ada, welcome to Copenhagen")
+        Err(f) => test.fail(f.message())
+
+    test.case("and a VALUE containing a placeholder renders as those characters")
+    // The property somebody will be tempted to "improve" into a
+    // recursive expansion.  A user whose message is a placeholder gets
+    // the placeholder back; a recursive engine would hand over
+    // whatever `system_prompt` was bound to.
+    match promptmpl.render(t, [promptmpl.binding("name", "{{place}}"),
+                               promptmpl.binding("place", "Copenhagen")])
+        Ok(s)  => test.assert(s == "hello {{place}}, welcome to Copenhagen")
+        Err(f) => test.fail(f.message())
+
+    test.case("a binding the template does not use is not a fault")
+    // A caller passing one set of variables to several templates is
+    // doing something reasonable.
+    match promptmpl.render(promptmpl.template(PromptUser, "hello {{name}}"),
+                           [promptmpl.binding("name", "Ada"),
+                            promptmpl.binding("unused", "x")])
+        Ok(s)  => test.assert(s == "hello Ada")
+        Err(f) => test.fail(f.message())
+
+    test.case("and a variable nothing supplies is named")
+    match promptmpl.render(t, [promptmpl.binding("name", "Ada")])
+        Ok(s)  => test.fail("rendered without a binding: ${s}")
+        Err(f) => test.assert(promptfault.is_authoring(f))
+
+    test.case("all of them at once, because four attempts is three too many")
+    match promptmpl.missing(t, [])
+        Ok(ms) => test.assert(list.len(ms) == 2)
+        Err(f) => test.fail(f.message())
+    match promptmpl.missing(t, [promptmpl.binding("name", "Ada")])
+        Ok(ms) => test.assert(list.len(ms) == 1 and ms[0] == "place")
+        Err(f) => test.fail(f.message())
+
+@test
+fn test_the_placeholder_syntax_is_narrow_and_that_is_the_decision() [io]
+    test.case("a name is letters, digits and underscore")
+    test.assert(promptmpl.is_variable_name("name"))
+    test.assert(promptmpl.is_variable_name("user_name_2"))
+    test.assert(promptmpl.is_variable_name("") == false)
+
+    test.case("and a dot or a pipe would be a template LANGUAGE, which this is not")
+    test.assert(promptmpl.is_variable_name("user.name") == false)
+    test.assert(promptmpl.is_variable_name("name | upper") == false)
+    test.assert(promptmpl.is_variable_name("a b") == false)
+
+    test.case("a template with a bad name is refused, and the name is in the fault")
+    match promptmpl.check(promptmpl.template(PromptUser, "hello {{user.name}}"))
+        Ok(n)  => test.fail("${n} placeholder(s) accepted")
+        Err(f) => test.assert(promptfault.is_authoring(f))
+
+    test.case("an unclosed placeholder gives the offset, because templates are assembled")
+    match promptmpl.check(promptmpl.template(PromptUser, "hello {{name"))
+        Ok(n)  => test.fail("${n} placeholder(s) in an unclosed template")
+        Err(f) => test.assert(f.message() != "")
+
+    test.case("a well-formed template counts its holes and names them in order")
+    let t = promptmpl.template(PromptSystem, "{{a}} and {{b}} and {{a}}")
+    match promptmpl.check(t)
+        Ok(n)  => test.assert(n == 3)
+        Err(f) => test.fail(f.message())
+    match promptmpl.variables(t)
+        Ok(vs) => test.assert(list.len(vs) == 2 and vs[0] == "a")
+        Err(f) => test.fail(f.message())
+
+    test.case("and literal braces survive a round trip")
+    // A JSON example inside a system prompt is the common case, and it
+    // is common for exactly the kind of prompt that asks for JSON back.
+    let escaped = promptmpl.escape_braces("{\"k\": 1}")
+    test.assert(escaped != "{\"k\": 1}")
+    test.assert(promptmpl.unescape_braces(escaped) == "{\"k\": 1}")
+
+@test
+fn test_a_template_carries_the_role_its_rendering_becomes() [io]
+    test.case("rendering to a message keeps the role")
+    let t = promptmpl.template(PromptSystem, "you are {{persona}}")
+    match promptmpl.render_message(t, [promptmpl.binding("persona", "terse")])
+        Err(f) => test.fail(f.message())
+        Ok(m)  =>
+            test.assert(promptmsg.role_name(m.role) == "system")
+            test.assert(m.text == "you are terse")
+
+    test.case("and several templates render into a conversation in one call")
+    let sys = promptmpl.template(PromptSystem, "you are {{persona}}")
+    let ask = promptmpl.template(PromptUser, "{{question}}")
+    match promptmpl.render_all([sys, ask], [promptmpl.binding("persona", "terse"),
+                                            promptmpl.binding("question", "why")])
+        Err(f) => test.fail(f.message())
+        Ok(ms) =>
+            test.assert(list.len(ms) == 2)
+            test.assert(promptmsg.role_name(ms[0].role) == "system")
+            test.assert(promptmsg.role_name(ms[1].role) == "user")
+
+@test
+fn test_few_shot_examples_go_in_as_turns_and_not_as_a_paragraph() [io]
+    let ask = promptmpl.template(PromptUser, "translate: {{input}}")
+    let say = promptmpl.template(PromptAssistant, "{{output}}")
+    let egs = [promptmpl.example("cat", "kat"), promptmpl.example("dog", "hund")]
+
+    test.case("two examples become four alternating turns")
+    // In the conversation's own shape, because that is what an
+    // instruction-tuned model was trained on and it is followed far
+    // more reliably than the same examples inside a system prompt.
+    match promptmpl.few_shot(ask, say, egs, [])
+        Err(f) => test.fail(f.message())
+        Ok(ms) =>
+            test.assert(list.len(ms) == 4)
+            test.assert(promptmsg.role_name(ms[0].role) == "user")
+            test.assert(ms[0].text == "translate: cat")
+            test.assert(promptmsg.role_name(ms[1].role) == "assistant")
+            test.assert(ms[1].text == "kat")
+            test.assert(ms[2].text == "translate: dog")
+
+    test.case("and the block form is the other shape, for a base model")
+    // A completion model has no turns at all, so the examples are
+    // separated by a delimiter with the delimiter left open at the
+    // end.  Two functions rather than a flag, because choosing between
+    // them is choosing what kind of model is on the other end.
+    match promptmpl.few_shot_block(ask, say, egs, [], "\n\n")
+        Ok(s)  => test.assert(s != "")
+        Err(f) => test.fail(f.message())
+
+    test.case("a template naming something no example supplies is refused")
+    let bad = promptmpl.template(PromptUser, "{{input}} in {{language}}")
+    match promptmpl.few_shot(bad, say, egs, [])
+        Ok(ms) => test.fail("${list.len(ms)} turns with an unbound variable")
+        Err(f) => test.assert(promptfault.is_authoring(f))
+
+    test.case("and one the caller's own bindings supply is fine")
+    match promptmpl.few_shot(bad, say, egs, [promptmpl.binding("language", "Danish")])
+        Ok(ms) => test.assert(list.len(ms) == 4)
+        Err(f) => test.fail(f.message())
+
+@test
+fn test_the_four_roles_are_the_ones_every_api_spells_the_same_way() [io]
+    test.case("the wire spellings")
+    test.assert(promptmsg.role_name(PromptSystem) == "system")
+    test.assert(promptmsg.role_name(PromptUser) == "user")
+    test.assert(promptmsg.role_name(PromptAssistant) == "assistant")
+    test.assert(promptmsg.role_name(PromptTool) == "tool")
+
+    test.case("and they parse back")
+    match promptmsg.role_of_name("assistant")
+        Some(r) => test.assert(promptmsg.role_name(r) == "assistant")
+        None    => test.fail("assistant parsed as nothing")
+    test.assert_none(promptmsg.role_of_name("function"))
+
+    test.case("a tool message carries its name and the call it answers")
+    let t = promptmsg.tool_result("get_weather", "call_1", "17C")
+    test.assert(promptmsg.role_name(t.role) == "tool")
+    test.assert(t.name == "get_weather")
+    test.assert(t.call_id == "call_1")
+
+    test.case("and the other three carry neither")
+    test.assert(promptmsg.user("hi").name == "")
+    test.assert(promptmsg.assistant("hello").call_id == "")
+    test.assert(promptmsg.system_message("be terse").text == "be terse")
+
+@test
+fn test_a_conversation_is_checked_against_what_every_family_assumes() [io]
+    test.case("a conversation counts its turns and answers its parts")
+    let c = promptmsg.convo([promptmsg.system_message("be terse"),
+                             promptmsg.user("hi"),
+                             promptmsg.assistant("hello")])
+    test.assert(promptmsg.turn_count(c) == 3)
+    test.assert(list.len(promptmsg.messages_of(c)) == 3)
+    test.assert(list.len(promptmsg.body_of(c)) == 2)
+    test.assert_some(promptmsg.system_of(c))
+    test.assert_some(promptmsg.last_of(c))
+    test.assert(list.len(promptmsg.with_role(c, PromptUser)) == 1)
+    test.assert(promptmsg.char_count(c) > 0)
+
+    test.case("an empty conversation has no system message and no last turn")
+    let e = promptmsg.empty_convo()
+    test.assert(promptmsg.turn_count(e) == 0)
+    test.assert_none(promptmsg.system_of(e))
+    test.assert_none(promptmsg.last_of(e))
+
+    test.case("appending is a value in and a value out")
+    test.assert(promptmsg.turn_count(promptmsg.push(e, promptmsg.user("hi"))) == 1)
+    test.assert(promptmsg.turn_count(promptmsg.extend(e, [promptmsg.user("a"),
+                                                          promptmsg.user("b")])) == 2)
+
+    test.case("setting the system message REPLACES rather than appends")
+    // Appending is how a conversation ends up with two system
+    // messages, which is a fault; this is the call that makes the
+    // invariant hard to break.
+    let twice = promptmsg.with_system(promptmsg.with_system(c, "one"), "two")
+    test.assert(promptmsg.turn_count(twice) == 3)
+    match promptmsg.system_of(twice)
+        Some(m) => test.assert(m.text == "two")
+        None    => test.fail("the system message went missing")
+
+    test.case("an empty conversation does not check")
+    match promptmsg.check(e)
+        Ok(n)  => test.fail("${n} turn(s) in an empty conversation")
+        Err(f) => test.assert(promptfault.is_authoring(f))
+
+    test.case("a well-formed one does, and answers its turn count")
+    match promptmsg.check(c)
+        Ok(n)  => test.assert(n == 3)
+        Err(f) => test.fail(f.message())
+
+    test.case("a second system message is a caller that appended where it meant to replace")
+    let two_sys = promptmsg.convo([promptmsg.system_message("a"),
+                                   promptmsg.user("hi"),
+                                   promptmsg.system_message("b")])
+    match promptmsg.check(two_sys)
+        Ok(n)  => test.fail("${n} turns with two system messages")
+        Err(f) => test.assert(promptfault.is_authoring(f))
+
+    test.case("and a tool result answering nothing renders into something untrained")
+    let orphan = promptmsg.convo([promptmsg.user("weather?"),
+                                  promptmsg.tool_result("get_weather", "call_1", "17C")])
+    match promptmsg.check(orphan)
+        Ok(n)  => test.fail("${n} turns with an orphan tool result")
+        Err(f) => test.assert(promptfault.is_authoring(f))
+
+    test.case("every fault says something")
+    test.assert(PromptNothingLeft.message() != "")
+    test.assert(PromptNoSummary.message() != "")
+    test.assert(PromptBadBudget(0).message() != "")
+    test.assert(PromptDoesNotFit(9000, 4096).message() != "")
+    test.assert(PromptUnclosedPlaceholder(6).message() != "")
+    test.assert(PromptBadVariableName("a b").message() != "")
+    test.assert(PromptRoleNotRenderable("mistral", "tool").message() != "")
+    test.assert(PromptUnboundVariable("name").message() != "")
+    test.assert(PromptEmptyConversation.message() != "")
+    test.assert(PromptSystemNotFirst(2).message() != "")
+    test.assert(PromptOrphanToolResult(1).message() != "")
+
+    test.case("and a fitting fault is not an authoring one")
+    // A serving loop fails the request on an authoring fault and drops
+    // more and retries on a fitting one.
+    test.assert(promptfault.is_authoring(PromptDoesNotFit(9000, 4096)) == false)
+    test.assert(promptfault.is_authoring(PromptNothingLeft) == false)
+    test.assert(promptfault.is_authoring(PromptUnboundVariable("name")))

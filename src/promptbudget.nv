@@ -1,0 +1,230 @@
+// promptbudget.nv — how many tokens a conversation costs, and what to
+// drop when it costs too many.
+//
+// Every body here is a `todo()`; the signatures are the design.
+//
+// THE LOAD-BEARING INTERFACE OF THE PACKAGE IS THE COUNTER:
+//
+//     count: fn(Str) -> Int
+//
+// A `core` package cannot own a tokenizer.  A real one is a vocabulary
+// the caller loaded — tokenizers-nv, or the standard library's
+// `wordpiece` — and an API's is on the API's server and can only be
+// estimated.  Worse, the counts differ: the same sentence is 14 tokens
+// to a Llama tokenizer, 12 to `cl100k_base` and 13 to `o200k_base`, and
+// a budget counted in the wrong one is wrong by enough to overflow a
+// context window on a long conversation.
+//
+// So the counter is a parameter, and every function here that needs one
+// takes it.  That is not a compromise the layer forced: it is the only
+// arrangement in which a budget is exact against **whatever the caller
+// will actually be billed by**, and it costs a function argument.  A
+// NAMED function rather than a closure, because a lambda that becomes a
+// value is refused at `@tier(embedded)` and a package whose callbacks
+// are named works at every tier its consumers do.
+//
+// A MESSAGE COSTS MORE THAN ITS TEXT, AND THIS IS WHERE BUDGETS GO
+// WRONG.  Every chat template wraps each turn in role markers and
+// separators — ChatML spends about four tokens a turn, Llama-3 about
+// five — and a budget that counted `message.text` alone under-counts by
+// that much PER TURN.  On a forty-turn conversation that is two hundred
+// tokens of drift, all of it in the same direction, and it surfaces as
+// a request that is rejected for length after the caller's own
+// arithmetic said it would fit.
+//
+// So nothing here counts a bare string.  `message_tokens` renders the
+// message through the chat family FIRST and counts that, and
+// `convo_tokens` adds the family's own opening and closing.  The family
+// is a parameter for the same reason the counter is.
+//
+// TRUNCATION NEVER DROPS THE SYSTEM MESSAGE.  All three strategies
+// operate on `promptmsg.body_of`, and a system message that does not
+// fit on its own is `PromptDoesNotFit` rather than a prompt with no
+// instructions in it — because a model that loses its instructions
+// halfway through a long conversation does not fail, it changes
+// behaviour, and that is far harder to notice.
+
+// What to drop when a conversation does not fit.
+//
+// Three, named, because the choice is a product decision with visible
+// consequences and a flag called `truncate: true` hides it.
+//
+// ```novo
+// use promptbudget
+//
+// fn main() [io]
+//     println(promptbudget.strategy_name(PromptDropOldest))
+//     // : drop-oldest
+// ```
+pub enum PromptTruncation
+    // Remove whole turns from the front, oldest first, until it fits.
+    // The system message stays.  What almost every chat application
+    // does, and what it costs: the model forgets the beginning of the
+    // conversation completely and silently, so a user who established
+    // something in turn two finds it gone by turn forty with nothing
+    // saying so.
+    PromptDropOldest
+    // Replace the dropped middle with one summary turn.  Keeps the
+    // system message, the summary, and as many recent turns as fit.
+    // The summary is the caller's — writing one takes a model, which
+    // this package does not have — and `PromptNoSummary` is what comes
+    // back without one.
+    //
+    // The expensive strategy and the good one: it costs a model call
+    // per compaction and it is the only one of the three under which a
+    // long conversation still remembers its beginning.
+    PromptSummarySlot
+    // Keep the first `head` turns and the last `tail` turns and drop
+    // what is between.  For a conversation whose opening matters — a
+    // task statement, a document the rest refers to — and whose recent
+    // turns matter, with a replaceable middle.
+    //
+    // The gap is silent, like `PromptDropOldest`'s.  Unlike it, what
+    // is lost is in the middle, where a model is least likely to have
+    // been relying on it.
+    PromptHeadTail
+
+// The strategy's name: "drop-oldest", "summary-slot", "head-tail".
+pub fn strategy_name(s: PromptTruncation) -> Str
+    todo("prompt-nv.promptbudget.strategy_name")
+
+// The strategy a name spells.
+pub fn strategy_of_name(name: Str) -> ?PromptTruncation
+    todo("prompt-nv.promptbudget.strategy_of_name")
+
+// How many tokens one message costs, RENDERED.
+//
+// The message is rendered through `family` first — role markers,
+// separators and all — and the counter is run over that.  Counting
+// `m.text` instead under-counts by the family's per-turn overhead,
+// every turn, in the same direction.  See the module comment.
+//
+// ```novo
+// use promptbudget
+// use promptmsg
+// use promptchat
+//
+// fn main() [io]
+//     match promptbudget.message_tokens(PromptChatMl, promptmsg.user("hi"), by_word)
+//         Ok(n)  => println("${n > 0}")
+//         Err(f) => println(f.message())
+//
+// fn by_word(s: Str) -> Int
+//     list.len(str.split(s, " "))
+// ```
+pub fn message_tokens(family: PromptChatFamily, m: PromptMessage,
+                      count: fn(Str) -> Int) -> Result<Int, PromptFault>
+    todo("prompt-nv.promptbudget.message_tokens")
+
+// How many tokens a whole conversation costs, rendered.
+//
+// Every message's rendered cost plus the family's own opening and
+// closing — a beginning-of-sequence token, and the generation prompt
+// the model needs to start replying.  This is the number to compare
+// with a context window.
+pub fn convo_tokens(family: PromptChatFamily, c: PromptConvo,
+                    count: fn(Str) -> Int) -> Result<Int, PromptFault>
+    todo("prompt-nv.promptbudget.convo_tokens")
+
+// What each turn costs, in order.
+//
+// The per-turn breakdown, for a caller deciding what to drop by hand
+// or reporting where its context went.  `promptbudget.fit` uses it,
+// and it is public because "why is this prompt 9,000 tokens" is a
+// question somebody asks once a week.
+pub fn turn_tokens(family: PromptChatFamily, c: PromptConvo,
+                   count: fn(Str) -> Int) -> Result<[Int], PromptFault>
+    todo("prompt-nv.promptbudget.turn_tokens")
+
+// How many tokens the family spends on ONE turn of this role, beyond
+// its text.
+//
+// ChatML is about four, Llama-3 about five, and a raw concatenation is
+// zero.  The number that makes the module comment's arithmetic
+// checkable, and what a caller estimating a budget before it has any
+// messages multiplies by its expected turn count.
+pub fn turn_overhead(family: PromptChatFamily, r: PromptRole,
+                     count: fn(Str) -> Int) -> Result<Int, PromptFault>
+    todo("prompt-nv.promptbudget.turn_overhead")
+
+// Whether a conversation fits a budget.
+//
+// `convo_tokens` against `budget`.  Separate from `fit` because the
+// common case is that it fits and nothing should be rebuilt.
+pub fn fits(family: PromptChatFamily, c: PromptConvo, budget: Int,
+            count: fn(Str) -> Int) -> Result<Bool, PromptFault>
+    todo("prompt-nv.promptbudget.fits")
+
+// The conversation cut down to fit the budget.
+//
+// Returns it unchanged when it already fits.  The system message is
+// never dropped; `PromptDoesNotFit` when what is left after the
+// strategy has done all it can is still too large, and
+// `PromptNothingLeft` when the strategy would remove every turn.
+//
+// `PromptBadBudget` for a budget at or below zero.
+//
+// `PromptSummarySlot` is not reachable here — it needs a summary, and
+// `fit_with_summary` is the call that takes one.  Asking for it here
+// is `PromptNoSummary`, rather than a silent fall back to dropping,
+// because a caller that thought it was summarising and was quietly
+// truncating would not find out from its output.
+pub fn fit(family: PromptChatFamily, c: PromptConvo, budget: Int, strategy: PromptTruncation,
+           count: fn(Str) -> Int) -> Result<PromptConvo, PromptFault>
+    todo("prompt-nv.promptbudget.fit")
+
+// `PromptSummarySlot`, with the summary the caller wrote.
+//
+// The dropped turns are replaced by one user turn holding `summary`,
+// placed immediately after the system message.  A user turn rather
+// than a system one because a second system message is a fault and
+// because the summary is a fact about the conversation rather than an
+// instruction about it.
+pub fn fit_with_summary(family: PromptChatFamily, c: PromptConvo, budget: Int, summary: Str,
+                        count: fn(Str) -> Int) -> Result<PromptConvo, PromptFault>
+    todo("prompt-nv.promptbudget.fit_with_summary")
+
+// `PromptHeadTail` with the two ends stated.
+//
+// `fit` with `PromptHeadTail` picks them itself — as many of each as
+// fit, balanced — and this is for the caller that knows: "the first
+// two turns are the task and the document, keep them".
+//
+// `PromptDoesNotFit` when the two ends already exceed the budget,
+// because the strategy has nothing left to drop.
+pub fn fit_head_tail(family: PromptChatFamily, c: PromptConvo, budget: Int, head: Int, tail: Int,
+                     count: fn(Str) -> Int) -> Result<PromptConvo, PromptFault>
+    todo("prompt-nv.promptbudget.fit_head_tail")
+
+// Which turns a `fit` would drop, as positions in the original
+// conversation.
+//
+// For a caller that wants to say so — "earlier messages were
+// summarised", a marker in a transcript, a metric — and for one that
+// wants to write a summary of exactly the turns that are about to go.
+// The usual order is: ask this, summarise those turns with a model,
+// then `fit_with_summary`.
+pub fn dropped_by(family: PromptChatFamily, c: PromptConvo, budget: Int, strategy: PromptTruncation,
+                  count: fn(Str) -> Int) -> Result<[Int], PromptFault>
+    todo("prompt-nv.promptbudget.dropped_by")
+
+// A counter that answers the character count.
+//
+// NOT a tokenizer, and the name says so.  It is here for two honest
+// uses: a cheap guard before a real count, and a unit for a caller
+// that has measured its own characters-per-token ratio and multiplies.
+// Passing this where a real tokenizer belongs produces a budget that
+// is wrong by a factor of about four in English and much more in any
+// language whose script is not Latin.
+pub fn char_counter(text: Str) -> Int
+    todo("prompt-nv.promptbudget.char_counter")
+
+// How many tokens the budget has left after a conversation.
+//
+// `budget - convo_tokens`, which is what a caller sizing a model's
+// reply wants: a context window holds the prompt AND the completion,
+// and a request that fills it with prompt gets a one-token answer.
+// Negative when it does not fit.
+pub fn headroom(family: PromptChatFamily, c: PromptConvo, budget: Int,
+                count: fn(Str) -> Int) -> Result<Int, PromptFault>
+    todo("prompt-nv.promptbudget.headroom")

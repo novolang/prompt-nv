@@ -1,0 +1,259 @@
+// promptchat.nv — a conversation rendered to the single string a local
+// model was trained on, and the two bridges out of this package.
+//
+// Every body here is a `todo()`; the signatures are the design.
+//
+// WHAT A CHAT TEMPLATE IS.  An instruction-tuned model is trained on
+// ONE string per conversation, with the turns separated by tokens the
+// training data used — `<|im_start|>assistant` for ChatML,
+// `[/INST]` for Mistral.  Send the same conversation with different
+// markers and the model still answers, worse, and nothing says why.
+// The markers are not a detail: they are the interface the model was
+// trained against.
+//
+// A GGUF carries its own template, as Jinja, under
+// `tokenizer.chat_template` — `gguf-nv`'s `ggufmeta.chat_template`
+// hands over the text.  This package does not render Jinja, and the
+// reason is the manifest's `[dependencies]` comment in full: the three
+// families below have fixed shapes and are rendered by concatenation,
+// so a template language would be a dependency every consumer
+// downloads and the common path never uses; llama.cpp's Jinja is
+// minijinja's subset with quirks this package cannot promise to match;
+// and tera-nv, which does render it, is itself an interface at 0.0.1.
+//
+// So the seam is data.  `jinja_variables` builds the four bindings
+// llama.cpp supplies to a chat template — `messages`,
+// `add_generation_prompt`, `bos_token`, `eos_token` — and a caller that
+// needs an arbitrary template hands those to tera-nv itself.
+// `family_of_template` recognises the three known ones by their markers
+// so that the common case never needs a renderer at all.
+//
+// THE OTHER BRIDGE IS TO `std.llm`, AND IT LOSES SOMETHING.  That
+// module is handle-based: `llm.session(model, system_prompt)` then
+// `llm.chat(session, message)`, with the history inside the handle.
+// There is no message list to render into — see `promptmsg`'s comment —
+// so the bridge is `to_llm_system` plus `to_llm_turns`, and
+// `llm_bridge_loses` names what cannot cross: an assistant turn cannot
+// be replayed into a session that keeps its own history, and a tool
+// turn has no representation at all.
+//
+// THE `add_generation_prompt` FLAG IS NOT COSMETIC.  Set, the render
+// ends with the opening marker of an assistant turn, so the model's
+// next token is the start of its reply.  Clear, it ends with the last
+// turn closed, which is what a caller SCORING a completed conversation
+// wants and what a caller generating one must not send — a model given
+// a closed conversation will often open a new user turn and answer
+// itself.
+
+// Which markers a model was trained on.
+//
+// ```novo
+// use promptchat
+//
+// fn main() [io]
+//     println(promptchat.family_name(PromptChatMl))
+//     // : chatml
+// ```
+pub enum PromptChatFamily
+    // `<|im_start|>role\ncontent<|im_end|>\n` per turn.  Qwen, Yi,
+    // many fine-tunes, and OpenAI's own internal format — the closest
+    // thing to a default.  Has a system turn and, by convention, a
+    // tool turn spelled as a role like any other.
+    PromptChatMl
+    // Llama 3's `<|start_header_id|>role<|end_header_id|>\n\ncontent<|eot_id|>`.
+    // A system turn, and a tool turn spelled `ipython`, which is the
+    // name Meta's own template uses and which this package emits
+    // rather than inventing a better one.
+    PromptLlama3
+    // Mistral's instruct format: `[INST] ... [/INST]`, with the
+    // assistant's reply between one `[/INST]` and the next `[INST]`.
+    //
+    // NO SYSTEM TURN and no tool turn.  The format has neither, and
+    // this package does what Mistral's own template does rather than
+    // inventing something: the system message is prepended to the
+    // first user turn, and a tool message is `PromptRoleNotRenderable`.
+    // `family_handles` says so before a caller finds out from a render.
+    PromptMistral
+    // No markers at all: the turns' text, separated by newlines.  For
+    // a base model with no chat template, and for a caller that wants
+    // to see what its conversation looks like without a format on it.
+    // Every role is renderable and none of them is marked, so a model
+    // cannot tell who said what — which is exactly what a base model
+    // is.
+    PromptChatRaw
+
+// The family's name: "chatml", "llama3", "mistral", "raw".
+pub fn family_name(family: PromptChatFamily) -> Str
+    todo("prompt-nv.promptchat.family_name")
+
+// The family a name spells.
+pub fn family_of_name(name: Str) -> ?PromptChatFamily
+    todo("prompt-nv.promptchat.family_of_name")
+
+// Every family this package renders.
+pub fn known_families() -> [PromptChatFamily]
+    todo("prompt-nv.promptchat.known_families")
+
+// Whether the family has a turn of its own for this role.
+//
+// False for Mistral's system and tool roles — see the variant's
+// comment.  The check a caller makes when it is choosing a family for
+// a conversation it has already built, rather than finding out from
+// `render_chat`.
+//
+// A system message under a family that answers false here is not
+// refused: it is prepended to the first user turn, which is what
+// Mistral's own template does.  A TOOL message is refused, because
+// there is nothing sensible to prepend it to.
+pub fn family_handles(family: PromptChatFamily, r: PromptRole) -> Bool
+    todo("prompt-nv.promptchat.family_handles")
+
+// The family's beginning-of-sequence token, as text, or "" when it has
+// none.
+//
+// `<s>` for Mistral, `<|begin_of_text|>` for Llama 3, nothing for
+// ChatML.  Exposed because `jinja_variables` binds it and because a
+// caller that tokenises the rendered string itself has to know whether
+// its tokenizer will add one too — adding it twice is a real and
+// common mistake, and it measurably degrades a model's first reply.
+pub fn bos_token(family: PromptChatFamily) -> Str
+    todo("prompt-nv.promptchat.bos_token")
+
+// The family's end-of-turn token, as text.
+//
+// `<|im_end|>` for ChatML, `<|eot_id|>` for Llama 3, `</s>` for
+// Mistral.  What a caller stops generation on.
+pub fn eos_token(family: PromptChatFamily) -> Str
+    todo("prompt-nv.promptchat.eos_token")
+
+// One message rendered with its markers.
+//
+// What `promptbudget.message_tokens` counts, and the reason a budget
+// counted on `message.text` alone is wrong by the overhead per turn.
+//
+// `PromptRoleNotRenderable` for a role the family has no turn for and
+// nothing to prepend to.
+pub fn render_message(family: PromptChatFamily, m: PromptMessage) -> Result<Str, PromptFault>
+    todo("prompt-nv.promptchat.render_message")
+
+// A whole conversation rendered to the one string the model reads.
+//
+// Runs `promptmsg.check` first, so an empty conversation, a misplaced
+// system message and an orphan tool result are caught here rather than
+// producing a string the model answers oddly.
+//
+// `add_generation_prompt` set ends the string with the opening marker
+// of an assistant turn, so the model's next token starts its reply.
+// Clear ends with the last turn closed.  See the module comment: the
+// flag is not cosmetic, and clearing it for a generation request gets
+// a model that answers itself.
+//
+// ```novo
+// use promptchat
+// use promptmsg
+//
+// fn main() [io]
+//     let c = promptmsg.convo([promptmsg.user("hello")])
+//     match promptchat.render_chat(PromptChatRaw, c, true)
+//         Ok(s)  => println(s)
+//         Err(f) => println(f.message())
+// ```
+pub fn render_chat(family: PromptChatFamily, c: PromptConvo,
+                   add_generation_prompt: Bool) -> Result<Str, PromptFault>
+    todo("prompt-nv.promptchat.render_chat")
+
+// The opening marker of an assistant turn, which is what
+// `add_generation_prompt` appends.
+//
+// Public so a caller streaming a reply can strip it, and so that what
+// the flag does is a value rather than a description.
+pub fn generation_prefix(family: PromptChatFamily) -> Str
+    todo("prompt-nv.promptchat.generation_prefix")
+
+// The family a GGUF's `tokenizer.chat_template` is, recognised by its
+// markers, or `None` for one this package does not know.
+//
+// The common case handled without a template engine: the great
+// majority of published checkpoints carry one of three templates with
+// cosmetic differences, and matching on `<|im_start|>`,
+// `<|start_header_id|>` and `[INST]` identifies them.
+//
+// `None` is not a failure — it means the template is its own, and the
+// caller's answer is tera-nv over `jinja_variables`.  This function
+// deliberately does not guess: a template it half-recognises rendered
+// with the wrong markers is worse than one it declined to recognise
+// at all.
+pub fn family_of_template(template: Str) -> ?PromptChatFamily
+    todo("prompt-nv.promptchat.family_of_template")
+
+// The conversation as the JSON array a Jinja chat template's
+// `messages` variable is.
+//
+// Objects with `role` and `content`, plus `name` and `tool_call_id` on
+// a tool turn — the shape llama.cpp binds and the shape every chat
+// template indexes into.
+//
+// Text rather than a JSON value type, because handing back a value
+// would mean either a JSON dependency or a second JSON type on the
+// registry, and what the caller does with this is hand it to a
+// template engine that parses it anyway.
+pub fn jinja_messages(c: PromptConvo) -> Result<Str, PromptFault>
+    todo("prompt-nv.promptchat.jinja_messages")
+
+// The four bindings llama.cpp supplies to a chat template:
+// `messages`, `add_generation_prompt`, `bos_token`, `eos_token`.
+//
+// THE SEAM TO tera-nv.  A caller holding a GGUF's own
+// `tokenizer.chat_template` renders it with these as the context, and
+// this package stays out of the template-language business entirely.
+// The `PromptVar` list is `promptmpl`'s own type, so a caller that
+// only needs simple substitution can use them without a second
+// dependency either.
+//
+// `messages` is `jinja_messages`, as JSON text.  `add_generation_prompt`
+// is "true" or "false" — a string, because every value here is one, and
+// a template engine's `{% if add_generation_prompt %}` reads a
+// non-empty string as true.
+pub fn jinja_variables(family: PromptChatFamily, c: PromptConvo,
+                       add_generation_prompt: Bool) -> Result<[PromptVar], PromptFault>
+    todo("prompt-nv.promptchat.jinja_variables")
+
+// The system prompt `llm.session` takes, as one string.
+//
+// The conversation's system message, or "" when it has none.  The
+// first half of the bridge to the standard library's LLM client, which
+// is handle-based and has no message list — see the module comment.
+pub fn to_llm_system(c: PromptConvo) -> Result<Str, PromptFault>
+    todo("prompt-nv.promptchat.to_llm_system")
+
+// The user turns `llm.chat` takes, in order.
+//
+// The second half of the bridge.  Only the USER turns: a session keeps
+// its own history, so replaying an assistant turn into it would ask
+// the model to answer its own reply.
+pub fn to_llm_turns(c: PromptConvo) -> Result<[Str], PromptFault>
+    todo("prompt-nv.promptchat.to_llm_turns")
+
+// What the `std.llm` bridge cannot carry, as one line each.
+//
+// Empty for a conversation of a system message and user turns, which
+// is what the bridge is for.  Otherwise it names what was left behind:
+// assistant turns, because a session keeps its own history and cannot
+// be given one; tool turns, because the module has no representation
+// for them at all.
+//
+// A function rather than a paragraph, because a caller that builds
+// conversations one way and sends them another should be able to
+// assert on this in its own suite rather than remember it.
+//
+// ```novo
+// use promptchat
+// use promptmsg
+//
+// fn main() [io]
+//     let c = promptmsg.convo([promptmsg.user("hello")])
+//     println("${list.len(promptchat.llm_bridge_loses(c))}")
+//     // : 0
+// ```
+pub fn llm_bridge_loses(c: PromptConvo) -> [Str]
+    todo("prompt-nv.promptchat.llm_bridge_loses")

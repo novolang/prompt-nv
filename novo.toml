@@ -1,0 +1,75 @@
+[package]
+name        = "prompt-nv"
+version     = "0.0.1"
+description = "Prompts as values: templates with named variables and single-pass substitution, roles including tool turns, few-shot example sets, a token budget enforced through a count function the caller supplies, three named truncation strategies, and the chat-template families local models are trained on — ChatML, Llama-3 and Mistral instruct — rendered to the single string a model file's template metadata asks for.  No client, no tokenizer, no network.  Interface only — every body is a todo()."
+license     = "Apache-2.0"
+
+# An INTERFACE release: every `pub fn` body is a `todo()`, so the
+# signatures and the effect rows are published and nothing is
+# implemented.  `novo pkg publish` recognises the shape and requires
+# both the draft stability and the 0.0.x version; the first
+# implementation is the 0.1.0 published over it.
+stability   = "draft"
+
+# `core`, and the one thing that could have taken it out of `core` is a
+# parameter instead.
+#
+# A token budget has to be counted in the tokenizer the model actually
+# uses, and there is no way for this package to own one: a real
+# tokenizer is a vocabulary the caller loaded (tokenizers-nv, or the
+# stdlib's `wordpiece`) or an API's server-side one the caller can only
+# estimate.  So `promptbudget` takes the counter as an argument —
+# `count: fn(Str) -> Int` — and is charged nothing for it.  A NAMED
+# function rather than a closure, because a lambda that becomes a value
+# is refused at `@tier(embedded)` and a package whose callbacks are
+# named works at every tier its consumers do.
+#
+# Nothing here opens a socket, reads a file or consults a clock.  There
+# is not one effect row in the package.
+#
+# No `@tier(embedded)` claim — see README, "The layer, and the claim
+# this package does not make".
+layer       = "core"
+
+category    = "ai"
+
+tags        = ["prompt", "template", "chatml", "llama", "mistral", "tokens", "few-shot", "sans-io"]
+repository  = "https://github.com/novolang/prompt-nv"
+maintainers = ["novo-lang"]
+novo        = ">= 0.8.9"
+
+# A library: no `main`, so `novo pkg build` type-checks and
+# effect-checks every module under `src/` and writes no binary.
+
+[docs.pages]
+"README.md" = "A prompt is a value, and a budget is a function"
+
+[dependencies]
+# None, and each absence is a decision rather than an oversight.
+#
+# NOT tokenizers-nv.  A budget must be counted in the tokenizer the
+# model uses, and this package cannot know which that is — an API's
+# tokenizer runs on the API's server.  So the counter is a parameter
+# (`fn(Str) -> Int`), which makes budgeting exact against whatever the
+# caller will be billed by and keeps a vocabulary out of every consumer.
+# `tokenizers-nv`, the stdlib's `wordpiece`, a character estimate and a
+# server-side count all fit the same signature.
+#
+# NOT tera-nv, though it is published, is `core`, and DOES render the
+# Jinja dialect a GGUF `tokenizer.chat_template` is written in.  Three
+# reasons, in order of weight: the three families here have fixed
+# shapes and are rendered by concatenation, so a template language
+# would be a dependency every consumer downloads and the common path
+# never uses; llama.cpp's Jinja is minijinja's subset with its own
+# quirks, and taking a position on that is a claim this package cannot
+# keep; and tera-nv is itself an interface at 0.0.1, so depending on it
+# would pin `^0.0.1` exactly and couple two designs that are both still
+# moving.  `promptchat.jinja_variables` is the seam instead — it builds
+# the four bindings llama.cpp supplies, and a caller that needs an
+# arbitrary template adds tera-nv itself.  The README says so where a
+# reader will see it.
+#
+# NOT the standard library's `llm`.  `promptchat`'s bridge is
+# data-only: it produces the system string and the turn list a caller
+# hands to `llm.session` and `llm.chat`, and never calls either —
+# those are `[io, ai]`, and this package is `[]`.

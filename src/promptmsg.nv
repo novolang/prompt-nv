@@ -1,0 +1,222 @@
+// promptmsg.nv — a turn, and a conversation of them.
+//
+// Every body here is a `todo()`; the signatures are the design.
+//
+// WHY THIS PACKAGE DECLARES A MESSAGE TYPE AT ALL.  The obvious answer
+// would be to render into the standard library's, and the plan for this
+// row said to.  There is not one.
+//
+// `std.llm` is handle-based from end to end: `LlmClient.ask(Str) -> ?Str`
+// for a single turn, `LlmClient.session(Str) -> LlmSession` where the
+// `Str` is the system prompt, and `LlmSession.chat(Str) -> ?Str` for
+// each turn after it.  The conversation lives inside the session
+// handle, on the other side of an FFI boundary, and the only public
+// types in the module are `LlmClient`, `LlmSession` and `LlmTool`.
+// There is no message, no role and no list of either — so there is
+// nothing here to render INTO, and `PromptMessage` is a first
+// declaration rather than a second one.
+//
+// `promptchat.to_llm_system` and `promptchat.to_llm_turns` are the
+// bridge to what `std.llm` does take, and `promptchat.llm_bridge_loses`
+// says what the bridge cannot carry.  The lane report asks for a
+// message-list surface on `std.llm`; when there is one, this type
+// becomes a conversion rather than a declaration.
+//
+// A MESSAGE IS TEXT PLUS A ROLE PLUS, FOR TOOLS, A NAME AND AN ID.
+// Not a content-part list.  Multimodal content — an image, an audio
+// clip — is a different shape with a different set of questions
+// (encoding, size limits, which providers accept what), and a package
+// that guessed at it now would have to break its type when the answer
+// arrived.  What this package does is say so: `PromptMessage.text` is
+// text, and a multimodal row on the grid is what the lane report asks
+// for.
+
+// Who is speaking.
+//
+// The four roles every current chat API and every current chat
+// template agree on.  What they do NOT agree on is what to do with
+// each — Mistral's instruct format has no system turn of its own and
+// no tool turn at all — and `promptchat` is where that is settled per
+// family rather than here.
+//
+// ```novo
+// use promptmsg
+//
+// fn main() [io]
+//     println(promptmsg.role_name(PromptUser))
+//     // : user
+// ```
+pub enum PromptRole
+    // The instruction the whole conversation is under.  At most one,
+    // and first: every family puts it at the front and none defines a
+    // second one.
+    PromptSystem
+    // A turn from the person or the program on the other side.
+    PromptUser
+    // A turn from the model.  In a conversation being ASSEMBLED these
+    // are the model's previous replies; in one being budgeted they
+    // count exactly as much as anything else.
+    PromptAssistant
+    // The result of a tool the model asked for.  Carries the tool's
+    // name and the id of the call it answers, because a model that
+    // made three calls in one turn needs to know which result is
+    // which.
+    PromptTool
+
+// One turn.
+//
+// ```novo
+// use promptmsg
+//
+// fn main() [io]
+//     let m = promptmsg.user("what is the capital of Denmark")
+//     println("${promptmsg.role_name(m.role)}: ${m.text}")
+// ```
+pub struct PromptMessage
+    // Who is speaking.
+    role: PromptRole
+    // What they said.  Text, and only text — see the module comment on
+    // why there is no content-part list here.
+    text: Str
+    // For a `PromptTool` message, the tool's name; empty otherwise.
+    // A field rather than a payload on the variant so that a caller
+    // walking a conversation reads one shape per turn, and so that a
+    // renderer can ask without matching.
+    name: Str
+    // For a `PromptTool` message, the id of the call it answers; empty
+    // otherwise.  Opaque to this package: it is the provider's string
+    // and travels through unchanged.
+    call_id: Str
+
+// A conversation, in order.
+//
+// A struct rather than a bare list so that the invariants have
+// somewhere to be checked — `check` is the call — and so that a future
+// field (a name for the conversation, a cached token count) does not
+// change every signature in the package.
+pub struct PromptConvo
+    // The turns, oldest first.  The order they will be rendered and
+    // sent in.
+    messages: [PromptMessage]
+
+// The role's name, lower case: "system", "user", "assistant", "tool".
+//
+// The spellings every chat API uses on the wire, so a caller building
+// a JSON body writes these rather than a translation of them.
+pub fn role_name(r: PromptRole) -> Str
+    todo("prompt-nv.promptmsg.role_name")
+
+// The role a name spells.
+pub fn role_of_name(name: Str) -> ?PromptRole
+    todo("prompt-nv.promptmsg.role_of_name")
+
+// A system message.
+pub fn system_message(text: Str) -> PromptMessage
+    todo("prompt-nv.promptmsg.system_message")
+
+// A user message.
+pub fn user(text: Str) -> PromptMessage
+    todo("prompt-nv.promptmsg.user")
+
+// An assistant message.
+pub fn assistant(text: Str) -> PromptMessage
+    todo("prompt-nv.promptmsg.assistant")
+
+// A tool result: what the tool returned, which tool it was, and which
+// call it answers.
+//
+// `call_id` may be empty for a provider that does not use them, and
+// `promptmsg.check` does not require one — but a conversation with
+// several calls in a turn and no ids is one the model cannot line up,
+// and that is the caller's problem to have rather than this package's
+// to refuse.
+pub fn tool_result(name: Str, call_id: Str, text: Str) -> PromptMessage
+    todo("prompt-nv.promptmsg.tool_result")
+
+// A conversation of these messages.
+pub fn convo(messages: [PromptMessage]) -> PromptConvo
+    todo("prompt-nv.promptmsg.convo")
+
+// An empty conversation, to append to.
+pub fn empty_convo() -> PromptConvo
+    todo("prompt-nv.promptmsg.empty_convo")
+
+// The conversation with one more message on the end.
+pub fn push(c: PromptConvo, m: PromptMessage) -> PromptConvo
+    todo("prompt-nv.promptmsg.push")
+
+// The conversation with several more on the end, in order.
+pub fn extend(c: PromptConvo, ms: [PromptMessage]) -> PromptConvo
+    todo("prompt-nv.promptmsg.extend")
+
+// The conversation with a system message at the front, replacing one
+// if there is already one there.
+//
+// Replacing rather than appending, because appending is how a
+// conversation ends up with two system messages and that is a fault
+// (`PromptSystemNotFirst`).  The one call that makes the invariant
+// hard to break.
+pub fn with_system(c: PromptConvo, text: Str) -> PromptConvo
+    todo("prompt-nv.promptmsg.with_system")
+
+// How many turns.
+pub fn turn_count(c: PromptConvo) -> Int
+    todo("prompt-nv.promptmsg.turn_count")
+
+// The turns, oldest first.
+pub fn messages_of(c: PromptConvo) -> [PromptMessage]
+    todo("prompt-nv.promptmsg.messages_of")
+
+// The system message, or `None`.
+pub fn system_of(c: PromptConvo) -> ?PromptMessage
+    todo("prompt-nv.promptmsg.system_of")
+
+// Every turn but the system message, in order.
+//
+// What every truncation strategy operates on, because the system
+// message is the one thing none of them may drop.
+pub fn body_of(c: PromptConvo) -> [PromptMessage]
+    todo("prompt-nv.promptmsg.body_of")
+
+// The last turn, or `None`.
+pub fn last_of(c: PromptConvo) -> ?PromptMessage
+    todo("prompt-nv.promptmsg.last_of")
+
+// The turns with this role, in order.
+pub fn with_role(c: PromptConvo, r: PromptRole) -> [PromptMessage]
+    todo("prompt-nv.promptmsg.with_role")
+
+// Check the conversation against the rules every chat family assumes.
+//
+// `PromptEmptyConversation` for no turns at all,
+// `PromptSystemNotFirst` for a second system message or one that is
+// not first, and `PromptOrphanToolResult` for a tool result with no
+// assistant turn before it.  Answers the turn count when everything
+// holds.
+//
+// A separate call rather than a check on every constructor, because a
+// conversation is assembled in pieces and half of one is legitimately
+// invalid while it is being built.  `promptchat.render_chat` runs it
+// before it renders, which is where it matters.
+//
+// ```novo
+// use promptmsg
+//
+// fn main() [io]
+//     match promptmsg.check(promptmsg.empty_convo())
+//         Ok(n)  => println("${n}")
+//         Err(f) => println(f.message())
+//                   // : a conversation with no message in it
+// ```
+pub fn check(c: PromptConvo) -> Result<Int, PromptFault>
+    todo("prompt-nv.promptmsg.check")
+
+// How many characters the whole conversation's text is.
+//
+// NOT a token count — see `promptbudget` for why this package cannot
+// give one.  A character count is here for the two things it is good
+// for: a cheap guard before a real count, and the denominator of a
+// characters-per-token ratio a caller measures once and estimates
+// with.
+pub fn char_count(c: PromptConvo) -> Int
+    todo("prompt-nv.promptmsg.char_count")
