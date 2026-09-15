@@ -1,6 +1,6 @@
 [package]
 name        = "prompt-nv"
-version     = "0.0.1"
+version     = "0.0.2"
 description = "Prompts as values: templates with named variables and single-pass substitution, roles including tool turns, few-shot example sets, a token budget enforced through a count function the caller supplies, three named truncation strategies, and the chat-template families local models are trained on — ChatML, Llama-3 and Mistral instruct — rendered to the single string a model file's template metadata asks for.  No client, no tokenizer, no network.  Interface only — every body is a todo()."
 license     = "Apache-2.0"
 
