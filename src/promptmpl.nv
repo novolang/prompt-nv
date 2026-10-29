@@ -1,8 +1,6 @@
 // promptmpl.nv — a template with named holes, and the few-shot sets
 // built out of two of them.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // SUBSTITUTION IS SINGLE-PASS, AND THAT IS A SECURITY PROPERTY RATHER
 // THAN AN IMPLEMENTATION NOTE.  A value is never re-scanned for
 // placeholders.  So a user whose message is
@@ -32,6 +30,9 @@
 // one reads the other, and a chat template copied out of a model card
 // is recognisable here even though this package will not render it.
 // `escape_braces` is for text that must contain a literal `{{`.
+
+use promptfault
+use promptmsg
 
 // One named binding.
 //
@@ -73,6 +74,74 @@ pub struct PromptExample
     // What the assistant should have said.
     output: Str
 
+// One placeholder found in a template's text, before any value is put
+// in it.  The offsets are byte offsets into the text; the name is what
+// sits between the braces.
+struct Placeholder
+    at: Int
+    end: Int
+    name: Str
+
+// Whether a byte is one a variable name is made of: a letter, a digit
+// or an underscore, all ASCII.
+fn is_name_char(b: Int) -> Bool
+    if b >= 97 and b <= 122
+        return true
+    if b >= 65 and b <= 90
+        return true
+    if b >= 48 and b <= 57
+        return true
+    b == 95
+
+// The byte offset of the next `{{` at or after `from`, or -1.
+fn next_open(text: Str, from: Int) -> Int
+    match str.index_from(text, "{{", from)
+        Some(o) => o
+        None    => 0 - 1
+
+// How many characters come before this byte offset.  The offsets in a
+// fault are character offsets, because that is the unit
+// `promptmsg.char_count` and `promptbudget.char_counter` are in.
+fn char_offset(text: Str, at: Int) -> Int
+    list.len(str.chars(str.slice(text, 0, at)))
+
+// Every placeholder in the text, left to right.  The first malformed
+// one is the fault: a `{{` with no `}}` after it, or a name that is not
+// a name.  This is the only place a template's text is read, so `check`
+// and `render` cannot disagree about what a placeholder is.
+fn scan(text: Str) -> Result<[Placeholder], PromptFault>
+    var out: [Placeholder] = []
+    var from = 0
+    loop
+        let open = next_open(text, from)
+        if open < 0
+            break
+        let close = str.index_from(text, "}}", open + 2)
+        let Some(c) = close else return Err(PromptUnclosedPlaceholder(char_offset(text, open)))
+        let name = str.slice(text, open + 2, c)
+        if not is_variable_name(name)
+            return Err(PromptBadVariableName(name))
+        list.push(out, Placeholder { at: open, end: c + 2, name: name })
+        from = c + 2
+    Ok(out)
+
+// Whether these bindings supply this name.
+fn bound(vars: [PromptVar], name: Str) -> Bool
+    var found = false
+    for v in vars
+        if v.name == name
+            found = true
+    found
+
+// What these bindings supply for this name, or `None`.  A name bound
+// twice takes its last binding.
+fn lookup(vars: [PromptVar], name: Str) -> ?Str
+    var out: ?Str = None
+    for v in vars
+        if v.name == name
+            out = Some(v.value)
+    out
+
 // A template for this role.
 //
 // Does NOT parse: a template with an unclosed placeholder is built
@@ -80,11 +149,11 @@ pub struct PromptExample
 // from configuration wants the fault where the values are, with the
 // name in it.  `check` is the call for a caller that wants it earlier.
 pub fn template(role: PromptRole, text: Str) -> PromptTemplate
-    todo("prompt-nv.promptmpl.template")
+    PromptTemplate { role: role, text: text }
 
 // One binding.
 pub fn binding(name: Str, value: Str) -> PromptVar
-    todo("prompt-nv.promptmpl.binding")
+    PromptVar { name: name, value: value }
 
 // Whether a name is one this package accepts: a non-empty run of
 // letters, digits and underscores.
@@ -93,7 +162,19 @@ pub fn binding(name: Str, value: Str) -> PromptVar
 // be a filter, and both are a template language — see the module
 // comment.
 pub fn is_variable_name(name: Str) -> Bool
-    todo("prompt-nv.promptmpl.is_variable_name")
+    let n = str.len(name)
+    if n == 0
+        return false
+    var ok = true
+    var i = 0
+    while i < n
+        // In range by the loop's own bound; a `None` answers 0, which
+        // is not a name character.
+        let b = str.byte_at(name, i) ?? 0
+        if not is_name_char(b)
+            ok = false
+        i = i + 1
+    ok
 
 // Every variable the template names, in the order it names them, each
 // once.
@@ -112,7 +193,12 @@ pub fn is_variable_name(name: Str) -> Bool
 //         Err(f) => println(f.message())
 // ```
 pub fn variables(t: PromptTemplate) -> Result<[Str], PromptFault>
-    todo("prompt-nv.promptmpl.variables")
+    let ps = scan(t.text)!
+    var out: [Str] = []
+    for p in ps
+        if not list.contains(out, p.name)
+            list.push(out, p.name)
+    Ok(out)
 
 // Check the template's placeholders without rendering it.
 //
@@ -121,7 +207,8 @@ pub fn variables(t: PromptTemplate) -> Result<[Str], PromptFault>
 // placeholders there are.  For a caller validating configuration at
 // start-up rather than on the first request.
 pub fn check(t: PromptTemplate) -> Result<Int, PromptFault>
-    todo("prompt-nv.promptmpl.check")
+    let ps = scan(t.text)!
+    Ok(list.len(ps))
 
 // The variables the template names and the bindings do not supply.
 //
@@ -129,7 +216,12 @@ pub fn check(t: PromptTemplate) -> Result<Int, PromptFault>
 // variables should not take four attempts to fill, which is why this
 // exists beside `render`'s one-at-a-time fault.
 pub fn missing(t: PromptTemplate, vars: [PromptVar]) -> Result<[Str], PromptFault>
-    todo("prompt-nv.promptmpl.missing")
+    let names = variables(t)!
+    var out: [Str] = []
+    for nm in names
+        if not bound(vars, nm)
+            list.push(out, nm)
+    Ok(out)
 
 // The template with its holes filled.
 //
@@ -153,11 +245,24 @@ pub fn missing(t: PromptTemplate, vars: [PromptVar]) -> Result<[Str], PromptFaul
 //         Err(f) => println(f.message())
 // ```
 pub fn render(t: PromptTemplate, vars: [PromptVar]) -> Result<Str, PromptFault>
-    todo("prompt-nv.promptmpl.render")
+    let text = t.text
+    let ps = scan(text)!
+    var out = ""
+    var from = 0
+    for p in ps
+        out = out + str.slice(text, from, p.at)
+        let Some(v) = lookup(vars, p.name) else return Err(PromptUnboundVariable(p.name))
+        // The value is concatenated, never scanned: a value that looks
+        // like a placeholder stays text.
+        out = out + v
+        from = p.end
+    out = out + str.slice(text, from, str.len(text))
+    Ok(out)
 
 // The template rendered into a message of its own role.
 pub fn render_message(t: PromptTemplate, vars: [PromptVar]) -> Result<PromptMessage, PromptFault>
-    todo("prompt-nv.promptmpl.render_message")
+    let s = render(t, vars)!
+    Ok(PromptMessage { role: t.role, text: s, name: "", call_id: "" })
 
 // Several templates rendered into a conversation, in order, against
 // one set of bindings.
@@ -167,11 +272,15 @@ pub fn render_message(t: PromptTemplate, vars: [PromptVar]) -> Result<PromptMess
 // result may legitimately be part of a conversation rather than a
 // whole one.
 pub fn render_all(ts: [PromptTemplate], vars: [PromptVar]) -> Result<[PromptMessage], PromptFault>
-    todo("prompt-nv.promptmpl.render_all")
+    var out: [PromptMessage] = []
+    for t in ts
+        let m = render_message(t, vars)!
+        list.push(out, m)
+    Ok(out)
 
 // One worked example.
 pub fn example(input: Str, output: Str) -> PromptExample
-    todo("prompt-nv.promptmpl.example")
+    PromptExample { input: input, output: output }
 
 // A few-shot set as alternating user and assistant turns.
 //
@@ -192,7 +301,17 @@ pub fn example(input: Str, output: Str) -> PromptExample
 pub fn few_shot(input_template: PromptTemplate, output_template: PromptTemplate,
                 examples: [PromptExample],
                 vars: [PromptVar]) -> Result<[PromptMessage], PromptFault>
-    todo("prompt-nv.promptmpl.few_shot")
+    var out: [PromptMessage] = []
+    for e in examples
+        // The example's own binding comes last, so it is what the
+        // template's `{{input}}` gets even when `vars` names one too.
+        let ask_vars = list.concat(vars, [binding("input", e.input)])
+        let ask = render_message(input_template, ask_vars)!
+        list.push(out, ask)
+        let say_vars = list.concat(vars, [binding("output", e.output)])
+        let say = render_message(output_template, say_vars)!
+        list.push(out, say)
+    Ok(out)
 
 // A few-shot set as one block of text, for a base model.
 //
@@ -207,7 +326,16 @@ pub fn few_shot(input_template: PromptTemplate, output_template: PromptTemplate,
 pub fn few_shot_block(input_template: PromptTemplate, output_template: PromptTemplate,
                       examples: [PromptExample], vars: [PromptVar],
                       separator: Str) -> Result<Str, PromptFault>
-    todo("prompt-nv.promptmpl.few_shot_block")
+    var out = ""
+    for e in examples
+        let ask_vars = list.concat(vars, [binding("input", e.input)])
+        let ask = render(input_template, ask_vars)!
+        let say_vars = list.concat(vars, [binding("output", e.output)])
+        let say = render(output_template, say_vars)!
+        // The separator is left open at the end: the model continues
+        // the pattern rather than being asked a question.
+        out = out + ask + separator + say + separator
+    Ok(out)
 
 // Text with every `{` doubled, so that it survives rendering as
 // itself.
@@ -217,11 +345,16 @@ pub fn few_shot_block(input_template: PromptTemplate, output_template: PromptTem
 // surprisingly common for exactly the kind of prompt that asks for
 // JSON back.
 pub fn escape_braces(text: Str) -> Str
-    todo("prompt-nv.promptmpl.escape_braces")
+    // Both braces are doubled, not only the opening one, so that
+    // `unescape_braces` is the inverse for every input rather than for
+    // the ones that happen to hold no `}}`.
+    let opened = str.replace(text, "{", "{{")
+    str.replace(opened, "}", "}}")
 
 // The inverse: doubled braces back to single ones.
 //
 // What `render` does to the literal parts of a template, exposed so a
 // caller can check a round trip rather than infer it.
 pub fn unescape_braces(text: Str) -> Str
-    todo("prompt-nv.promptmpl.unescape_braces")
+    let opened = str.replace(text, "{{", "{")
+    str.replace(opened, "}}", "}")

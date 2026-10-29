@@ -4,9 +4,6 @@
 // per-turn overhead a budget forgets, and the three truncation
 // strategies.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: prompt-nv.<module>.<fn>`.
-//
 // WHERE THE STRINGS COME FROM.  The three families' markers are their
 // own published chat templates: ChatML's `<|im_start|>` and
 // `<|im_end|>`, Llama 3's `<|start_header_id|>`, `<|end_header_id|>`
@@ -25,12 +22,11 @@
 // reference run that arrives with the bodies asserts the numbers
 // against a real one.
 //
-// THE REFERENCE IMPLEMENTATION IS THE ORACLE, and it arrives beside
-// this file as a generated run: `transformers`' `apply_chat_template`
-// over the published ChatML, Llama-3 and Mistral templates, with the
-// same conversations, compared string for string; and `tiktoken` and
-// `tokenizers` counts compared with `convo_tokens` over a corpus of
-// real transcripts.
+// THE REFERENCE IMPLEMENTATION IS THE ORACLE: `transformers`'
+// `apply_chat_template` over the published ChatML, Llama-3 and Mistral
+// templates, with the same conversations, compared string for string;
+// and `tiktoken` and `tokenizers` counts compared with `convo_tokens`
+// over a corpus of real transcripts.
 
 use std.test
 use std.str
@@ -96,8 +92,8 @@ fn test_each_family_renders_the_markers_its_model_was_trained_on() [io]
     match promptchat.render_chat(PromptChatRaw, chat(), false)
         Err(f) => test.fail(f.message())
         Ok(s)  =>
-            test.assert(str.contains(s, "<|im_start|>") == false)
-            test.assert(str.contains(s, "[INST]") == false)
+            test.assert(not str.contains(s, "<|im_start|>"))
+            test.assert(not str.contains(s, "[INST]"))
             test.assert(str.contains(s, "hello"))
 
     test.case("the sequence tokens are what a caller must not add twice")
@@ -136,7 +132,7 @@ fn test_mistral_has_no_system_turn_and_does_what_its_own_template_does() [io]
     test.case("three families have a system turn and Mistral does not")
     test.assert(promptchat.family_handles(PromptChatMl, PromptSystem))
     test.assert(promptchat.family_handles(PromptLlama3, PromptSystem))
-    test.assert(promptchat.family_handles(PromptMistral, PromptSystem) == false)
+    test.assert(not promptchat.family_handles(PromptMistral, PromptSystem))
 
     test.case("a system message under Mistral is PREPENDED and not refused")
     // Which is what Mistral's own template does.  Inventing a system
@@ -149,7 +145,7 @@ fn test_mistral_has_no_system_turn_and_does_what_its_own_template_does() [io]
     let with_tool = promptmsg.convo([promptmsg.user("weather?"),
                                      promptmsg.assistant("calling"),
                                      promptmsg.tool_result("get_weather", "call_1", "17C")])
-    test.assert(promptchat.family_handles(PromptMistral, PromptTool) == false)
+    test.assert(not promptchat.family_handles(PromptMistral, PromptTool))
     match promptchat.render_chat(PromptMistral, with_tool, false)
         Ok(s)  => test.fail("a Mistral render with a tool turn: ${str.len(s)} chars")
         Err(f) => test.assert(promptfault.is_authoring(f))
@@ -359,7 +355,7 @@ fn test_truncation_never_drops_the_system_message() [io]
     // harder to notice.
     match promptbudget.fit(PromptChatRaw, chat(), 3, PromptDropOldest, by_char)
         Ok(c)  => test.fail("${promptmsg.turn_count(c)} turns into a budget of three")
-        Err(f) => test.assert(promptfault.is_authoring(f) == false)
+        Err(f) => test.assert(not promptfault.is_authoring(f))
 
     test.case("the word counter is the shape, and the numbers come from a real tokenizer")
     test.assert(by_word("a b c") == 3)

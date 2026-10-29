@@ -1,7 +1,5 @@
 // promptfault.nv — what a prompt could not be built as.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // THE FAULTS ARE ABOUT AUTHORING, NOT ABOUT RUNNING.  Nothing in this
 // package talks to a model, so nothing here can be a rate limit, a
 // timeout or a refusal.  Every fault is something wrong with the
@@ -119,4 +117,15 @@ impl Error for PromptFault
 //     // : false
 // ```
 pub fn is_authoring(f: PromptFault) -> Bool
-    todo("prompt-nv.promptfault.is_authoring")
+    match f
+        PromptUnboundVariable(_)      => true
+        PromptUnclosedPlaceholder(_)  => true
+        PromptBadVariableName(_)      => true
+        PromptBadBudget(_)            => true
+        PromptDoesNotFit(_, _)        => false
+        PromptNothingLeft             => false
+        PromptEmptyConversation       => true
+        PromptSystemNotFirst(_)       => true
+        PromptOrphanToolResult(_)     => true
+        PromptRoleNotRenderable(_, _) => true
+        PromptNoSummary               => true

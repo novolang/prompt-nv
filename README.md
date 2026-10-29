@@ -11,12 +11,6 @@ renders them. It has no dependencies.
 [ollama-nv](https://novo-lang.org/packages/ollama-nv) both send the
 conversation this package declares.
 
-**Status: NOT IMPLEMENTED — interface only.** Every function is declared
-with its full signature, but every body is a `todo()` that panics when
-called. The package is published so its design can be reviewed and
-depended on before it is implemented. Version 0.1.0 will be the first
-working release.
-
 ## What it is
 
 A **message** is a piece of text and a **role** saying who said it: the
@@ -63,7 +57,7 @@ because the markers cost tokens as well.
 | --- | --- | --- |
 | `PromptDropOldest` | the system message and the recent turns | the beginning of the conversation, completely and silently |
 | `PromptSummarySlot` | the system message, one summary turn, and the recent turns | a model call per compaction; the only one under which a long conversation still remembers its opening |
-| `PromptHeadTail` | the first and last turns the caller asks for | the middle |
+| `PromptHeadTail` | the first and last turns | the middle |
 
 Every function here is text arithmetic. Nothing opens a socket, reads a
 file or consults a clock, and there is not one effect row in the package.
@@ -114,10 +108,7 @@ The compiler warns `W4001` on the `{{question}}` literal, because `{` and
 here: those braces are this package's placeholder syntax and are meant to
 reach the template as written.
 
-Build and test with `novo pkg build` and `novo test`. Today `novo test`
-fails on purpose: every test reaches a
-`not implemented: prompt-nv.<module>.<fn>` panic. The tests are the
-specification the implementation will have to satisfy.
+Build and test with `novo pkg build` and `novo test`.
 
 ## What the package contains
 
@@ -283,46 +274,21 @@ supplies and a template engine renders it.
 ## Tests
 
 ```bash
-novo test tests/promptmpl_tests.nv     # 6 tests: templates, bindings, few-shot sets
-novo test tests/promptchat_tests.nv    # 7 tests: the four families and the budget
+novo test tests/promptmpl_tests.nv      # 6 tests: templates, bindings, few-shot sets
+novo test tests/promptchat_tests.nv     # 7 tests: the four families and the budget
+novo test tests/promptnv_edge_tests.nv  # 17 tests: the budget's edges and the clamped ends
 ```
 
 The chat formats are the model publishers' own templates, as
 `apply_chat_template` renders them. The expected strings are written out in
 the assertions, marker for marker.
 
-`apply_chat_template` is the oracle and it arrives with the bodies: the
-same conversations compared string for string, and `tiktoken` and
-`tokenizers` counts compared with `convo_tokens` over a corpus of real
-transcripts.
-
-The tests compile today and fail at run, each on the
-`not implemented: prompt-nv.<module>.<fn>` panic that is its body. That is
-the expected state of an interface release. They turn green one at a time
-as bodies land.
-
-## Implementation status
-
-| Item | Implemented |
-| --- | --- |
-| `promptmsg.role_name`, `.role_of_name` | no |
-| `promptmsg.system_message`, `.user`, `.assistant`, `.tool_result` | no |
-| `promptmsg.convo`, `.empty_convo`, `.push`, `.extend`, `.with_system` | no |
-| `promptmsg.turn_count`, `.messages_of`, `.system_of`, `.body_of`, `.last_of`, `.with_role` | no |
-| `promptmsg.check`, `.char_count` | no |
-| `promptmpl.template`, `.binding`, `.is_variable_name`, `.variables`, `.check`, `.missing` | no |
-| `promptmpl.render`, `.render_message`, `.render_all` | no |
-| `promptmpl.example`, `.few_shot`, `.few_shot_block` | no |
-| `promptmpl.escape_braces`, `.unescape_braces` | no |
-| `promptbudget.strategy_name`, `.strategy_of_name`, `.char_counter` | no |
-| `promptbudget.message_tokens`, `.convo_tokens`, `.turn_tokens`, `.turn_overhead`, `.headroom` | no |
-| `promptbudget.fits`, `.fit`, `.fit_with_summary`, `.fit_head_tail`, `.dropped_by` | no |
-| `promptchat.family_name`, `.family_of_name`, `.known_families`, `.family_handles` | no |
-| `promptchat.bos_token`, `.eos_token`, `.generation_prefix` | no |
-| `promptchat.render_message`, `.render_chat` | no |
-| `promptchat.family_of_template`, `.jinja_messages`, `.jinja_variables` | no |
-| `promptchat.to_llm_system`, `.to_llm_turns`, `.llm_bridge_loses` | no |
-| `promptfault.is_authoring`, `PromptFault.message` | no |
+`tests/promptnv_edge_tests.nv` is the third suite, and it pins what the two
+API suites leave open: a conversation exactly at its budget and one over
+it, a conversation with no message in it, a single turn larger than the
+whole budget, a truncation that would have left no turn at all, and the
+branches underneath them — a head or a tail longer than the body, Mistral's
+per-message arithmetic, and the JSON bridge's escaping.
 
 ## Licence
 

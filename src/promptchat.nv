@@ -1,8 +1,6 @@
 // promptchat.nv — a conversation rendered to the single string a local
 // model was trained on, and the two bridges out of this package.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // WHAT A CHAT TEMPLATE IS.  An instruction-tuned model is trained on
 // ONE string per conversation, with the turns separated by tokens the
 // training data used — `<|im_start|>assistant` for ChatML,
@@ -45,6 +43,10 @@
 // a closed conversation will often open a new user turn and answer
 // itself.
 
+use promptfault
+use promptmpl
+use promptmsg
+
 // Which markers a model was trained on.
 //
 // ```novo
@@ -82,17 +84,111 @@ pub enum PromptChatFamily
     // is.
     PromptChatRaw
 
+// One byte as two lower-case hex digits, for the control bytes JSON
+// escapes as `\u00XX`.
+fn hex2(b: Int) -> Str
+    let digits = "0123456789abcdef"
+    let hi = b / 16
+    let lo = b % 16
+    str.slice(digits, hi, hi + 1) + str.slice(digits, lo, lo + 1)
+
+// Text as a JSON string body: the two characters JSON must escape, the
+// three it has a short form for, and every other control byte as
+// `\u00XX`.  Bytes above 127 are passes through, which is what a
+// UTF-8 source is.
+fn json_escape(s: Str) -> Str
+    var out = ""
+    let n = str.len(s)
+    var i = 0
+    while i < n
+        let b = str.byte_at_or(s, i, 0)
+        if b == 34
+            out = out + "\\\""
+        elif b == 92
+            out = out + "\\\\"
+        elif b == 10
+            out = out + "\\n"
+        elif b == 13
+            out = out + "\\r"
+        elif b == 9
+            out = out + "\\t"
+        elif b < 32
+            out = out + "\\u00" + hex2(b)
+        else
+            out = out + str.from_byte(b)
+        i = i + 1
+    out
+
+// The role a turn is marked with.  Llama 3 spells a tool turn
+// `ipython`, which is the name Meta's own template uses; every other
+// family spells it `promptmsg.role_name`.
+fn marked_role(family: PromptChatFamily, m: PromptMessage) -> Str
+    if family == PromptLlama3
+        if m.role == PromptTool
+            return "ipython"
+    promptmsg.role_name(m.role)
+
+// Mistral's conversation: the system message folded into the first user
+// turn, `[INST] ... [/INST]` per user turn, the reply between one
+// closing bracket and the next opening one.  A tool turn is refused
+// because the format has nothing to fold it into.
+fn mistral_chat(c: PromptConvo) -> Result<Str, PromptFault>
+    var sys = ""
+    var have_sys = false
+    match promptmsg.system_of(c)
+        Some(s) =>
+            sys = s.text
+            have_sys = true
+        None    =>
+            sys = ""
+    var out = ""
+    var folded = false
+    for m in c.messages
+        if m.role == PromptTool
+            return Err(PromptRoleNotRenderable("mistral", "tool"))
+        if m.role == PromptAssistant
+            out = out + m.text + "</s>"
+        if m.role == PromptUser
+            if have_sys and not folded
+                folded = true
+                out = out + "[INST] " + sys + "\n\n" + m.text + " [/INST]"
+            else
+                out = out + "[INST] " + m.text + " [/INST]"
+    Ok(out)
+
+// The raw conversation: the turns' text with nothing saying who said
+// what, separated by newlines.  A base model reads it as one block of
+// text, which is what it is.
+fn raw_chat(c: PromptConvo) -> Str
+    var out = ""
+    var first = true
+    for m in c.messages
+        if not first
+            out = out + "\n"
+        first = false
+        out = out + m.text
+    out
+
 // The family's name: "chatml", "llama3", "mistral", "raw".
 pub fn family_name(family: PromptChatFamily) -> Str
-    todo("prompt-nv.promptchat.family_name")
+    match family
+        PromptChatMl  => "chatml"
+        PromptLlama3  => "llama3"
+        PromptMistral => "mistral"
+        PromptChatRaw => "raw"
 
 // The family a name spells.
 pub fn family_of_name(name: Str) -> ?PromptChatFamily
-    todo("prompt-nv.promptchat.family_of_name")
+    match name
+        "chatml"  => Some(PromptChatMl)
+        "llama3"  => Some(PromptLlama3)
+        "mistral" => Some(PromptMistral)
+        "raw"     => Some(PromptChatRaw)
+        _         => None
 
 // Every family this package renders.
 pub fn known_families() -> [PromptChatFamily]
-    todo("prompt-nv.promptchat.known_families")
+    [PromptChatMl, PromptLlama3, PromptMistral, PromptChatRaw]
 
 // Whether the family has a turn of its own for this role.
 //
@@ -106,7 +202,16 @@ pub fn known_families() -> [PromptChatFamily]
 // Mistral's own template does.  A TOOL message is refused, because
 // there is nothing sensible to prepend it to.
 pub fn family_handles(family: PromptChatFamily, r: PromptRole) -> Bool
-    todo("prompt-nv.promptchat.family_handles")
+    match family
+        PromptChatMl  => true
+        PromptLlama3  => true
+        PromptMistral =>
+            match r
+                PromptSystem    => false
+                PromptTool      => false
+                PromptUser      => true
+                PromptAssistant => true
+        PromptChatRaw => true
 
 // The family's beginning-of-sequence token, as text, or "" when it has
 // none.
@@ -117,14 +222,22 @@ pub fn family_handles(family: PromptChatFamily, r: PromptRole) -> Bool
 // its tokenizer will add one too — adding it twice is a real and
 // common mistake, and it measurably degrades a model's first reply.
 pub fn bos_token(family: PromptChatFamily) -> Str
-    todo("prompt-nv.promptchat.bos_token")
+    match family
+        PromptChatMl  => ""
+        PromptLlama3  => "<|begin_of_text|>"
+        PromptMistral => "<s>"
+        PromptChatRaw => ""
 
 // The family's end-of-turn token, as text.
 //
 // `<|im_end|>` for ChatML, `<|eot_id|>` for Llama 3, `</s>` for
 // Mistral.  What a caller stops generation on.
 pub fn eos_token(family: PromptChatFamily) -> Str
-    todo("prompt-nv.promptchat.eos_token")
+    match family
+        PromptChatMl  => "<|im_end|>"
+        PromptLlama3  => "<|eot_id|>"
+        PromptMistral => "</s>"
+        PromptChatRaw => ""
 
 // One message rendered with its markers.
 //
@@ -134,7 +247,28 @@ pub fn eos_token(family: PromptChatFamily) -> Str
 // `PromptRoleNotRenderable` for a role the family has no turn for and
 // nothing to prepend to.
 pub fn render_message(family: PromptChatFamily, m: PromptMessage) -> Result<Str, PromptFault>
-    todo("prompt-nv.promptchat.render_message")
+    match family
+        PromptChatMl  =>
+            let s = "<|im_start|>" + marked_role(family, m) + "\n" + m.text + "<|im_end|>\n"
+            Ok(s)
+        PromptLlama3  =>
+            let s = "<|start_header_id|>" + marked_role(family, m) + "<|end_header_id|>\n\n"
+                       + m.text + "<|eot_id|>"
+            Ok(s)
+        PromptMistral =>
+            // The format has no system turn: what a system message
+            // contributes is the fold's own text and the blank line
+            // before the user turn, so a caller that renders the
+            // messages one at a time still counts them right.
+            if m.role == PromptTool
+                Err(PromptRoleNotRenderable("mistral", "tool"))
+            elif m.role == PromptSystem
+                Ok(m.text + "\n\n")
+            elif m.role == PromptAssistant
+                Ok(m.text + "</s>")
+            else
+                Ok("[INST] " + m.text + " [/INST]")
+        PromptChatRaw => Ok(m.text)
 
 // A whole conversation rendered to the one string the model reads.
 //
@@ -160,7 +294,22 @@ pub fn render_message(family: PromptChatFamily, m: PromptMessage) -> Result<Str,
 // ```
 pub fn render_chat(family: PromptChatFamily, c: PromptConvo,
                    add_generation_prompt: Bool) -> Result<Str, PromptFault>
-    todo("prompt-nv.promptchat.render_chat")
+    promptmsg.check(c)!
+    var out = ""
+    if family == PromptMistral
+        out = mistral_chat(c)!
+    elif family == PromptChatRaw
+        out = raw_chat(c)
+    else
+        for m in c.messages
+            out = out + render_message(family, m)!
+    let prefix = generation_prefix(family)
+    // Mistral's opening marker is also the marker its last user turn
+    // closed with, so it is not doubled.
+    if add_generation_prompt and str.len(prefix) > 0
+        if not str.ends_with(out, prefix)
+            out = out + prefix
+    Ok(out)
 
 // The opening marker of an assistant turn, which is what
 // `add_generation_prompt` appends.
@@ -168,7 +317,11 @@ pub fn render_chat(family: PromptChatFamily, c: PromptConvo,
 // Public so a caller streaming a reply can strip it, and so that what
 // the flag does is a value rather than a description.
 pub fn generation_prefix(family: PromptChatFamily) -> Str
-    todo("prompt-nv.promptchat.generation_prefix")
+    match family
+        PromptChatMl  => "<|im_start|>assistant\n"
+        PromptLlama3  => "<|start_header_id|>assistant<|end_header_id|>\n\n"
+        PromptMistral => "[/INST]"
+        PromptChatRaw => ""
 
 // The family a GGUF's `tokenizer.chat_template` is, recognised by its
 // markers, or `None` for one this package does not know.
@@ -184,7 +337,13 @@ pub fn generation_prefix(family: PromptChatFamily) -> Str
 // with the wrong markers is worse than one it declined to recognise
 // at all.
 pub fn family_of_template(template: Str) -> ?PromptChatFamily
-    todo("prompt-nv.promptchat.family_of_template")
+    if str.contains(template, "<|im_start|>")
+        return Some(PromptChatMl)
+    if str.contains(template, "<|start_header_id|>")
+        return Some(PromptLlama3)
+    if str.contains(template, "[INST]")
+        return Some(PromptMistral)
+    None
 
 // The conversation as the JSON array a Jinja chat template's
 // `messages` variable is.
@@ -198,7 +357,21 @@ pub fn family_of_template(template: Str) -> ?PromptChatFamily
 // registry, and what the caller does with this is hand it to a
 // template engine that parses it anyway.
 pub fn jinja_messages(c: PromptConvo) -> Result<Str, PromptFault>
-    todo("prompt-nv.promptchat.jinja_messages")
+    promptmsg.check(c)!
+    var out = "["
+    var first = true
+    for m in c.messages
+        if not first
+            out = out + ", "
+        first = false
+        out = out + "{\"role\": \"" + json_escape(promptmsg.role_name(m.role))
+                   + "\", \"content\": \"" + json_escape(m.text) + "\""
+        if m.role == PromptTool
+            out = out + ", \"name\": \"" + json_escape(m.name)
+                       + "\", \"tool_call_id\": \"" + json_escape(m.call_id) + "\""
+        out = out + "}"
+    out = out + "]"
+    Ok(out)
 
 // The four bindings llama.cpp supplies to a chat template:
 // `messages`, `add_generation_prompt`, `bos_token`, `eos_token`.
@@ -216,7 +389,13 @@ pub fn jinja_messages(c: PromptConvo) -> Result<Str, PromptFault>
 // non-empty string as true.
 pub fn jinja_variables(family: PromptChatFamily, c: PromptConvo,
                        add_generation_prompt: Bool) -> Result<[PromptVar], PromptFault>
-    todo("prompt-nv.promptchat.jinja_variables")
+    let msgs = jinja_messages(c)!
+    var out: [PromptVar] = []
+    list.push(out, promptmpl.binding("messages", msgs))
+    list.push(out, promptmpl.binding("add_generation_prompt", str.from_bool(add_generation_prompt)))
+    list.push(out, promptmpl.binding("bos_token", bos_token(family)))
+    list.push(out, promptmpl.binding("eos_token", eos_token(family)))
+    Ok(out)
 
 // The system prompt `llm.session` takes, as one string.
 //
@@ -224,7 +403,12 @@ pub fn jinja_variables(family: PromptChatFamily, c: PromptConvo,
 // first half of the bridge to the standard library's LLM client, which
 // is handle-based and has no message list — see the module comment.
 pub fn to_llm_system(c: PromptConvo) -> Result<Str, PromptFault>
-    todo("prompt-nv.promptchat.to_llm_system")
+    promptmsg.check(c)!
+    match promptmsg.system_of(c)
+        Some(m) =>
+            let t = m.text
+            Ok(t)
+        None    => Ok("")
 
 // The user turns `llm.chat` takes, in order.
 //
@@ -232,7 +416,12 @@ pub fn to_llm_system(c: PromptConvo) -> Result<Str, PromptFault>
 // its own history, so replaying an assistant turn into it would ask
 // the model to answer its own reply.
 pub fn to_llm_turns(c: PromptConvo) -> Result<[Str], PromptFault>
-    todo("prompt-nv.promptchat.to_llm_turns")
+    promptmsg.check(c)!
+    let us = promptmsg.with_role(c, PromptUser)
+    var out: [Str] = []
+    for m in us
+        list.push(out, m.text)
+    Ok(out)
 
 // What the `std.llm` bridge cannot carry, as one line each.
 //
@@ -256,4 +445,13 @@ pub fn to_llm_turns(c: PromptConvo) -> Result<[Str], PromptFault>
 //     // : 0
 // ```
 pub fn llm_bridge_loses(c: PromptConvo) -> [Str]
-    todo("prompt-nv.promptchat.llm_bridge_loses")
+    var out: [Str] = []
+    var i = 0
+    for m in c.messages
+        if m.role == PromptAssistant
+            list.push(out,
+                "a turn at position ${i} is an assistant turn, and a std.llm session keeps its own history")
+        if m.role == PromptTool
+            list.push(out, "a turn at position ${i} is a tool result, and std.llm has no tool message")
+        i = i + 1
+    out

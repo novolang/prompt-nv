@@ -1,7 +1,5 @@
 // promptmsg.nv — a turn, and a conversation of them.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // WHY THIS PACKAGE DECLARES A MESSAGE TYPE AT ALL.  The obvious answer
 // would be to render into the standard library's, and the plan for this
 // row said to.  There is not one.
@@ -30,6 +28,8 @@
 // arrived.  What this package does is say so: `PromptMessage.text` is
 // text, and a multimodal row on the grid is what the lane report asks
 // for.
+
+use promptfault
 
 // Who is speaking.
 //
@@ -104,23 +104,32 @@ pub struct PromptConvo
 // The spellings every chat API uses on the wire, so a caller building
 // a JSON body writes these rather than a translation of them.
 pub fn role_name(r: PromptRole) -> Str
-    todo("prompt-nv.promptmsg.role_name")
+    match r
+        PromptSystem    => "system"
+        PromptUser      => "user"
+        PromptAssistant => "assistant"
+        PromptTool      => "tool"
 
 // The role a name spells.
 pub fn role_of_name(name: Str) -> ?PromptRole
-    todo("prompt-nv.promptmsg.role_of_name")
+    match name
+        "system"    => Some(PromptSystem)
+        "user"      => Some(PromptUser)
+        "assistant" => Some(PromptAssistant)
+        "tool"      => Some(PromptTool)
+        _           => None
 
 // A system message.
 pub fn system_message(text: Str) -> PromptMessage
-    todo("prompt-nv.promptmsg.system_message")
+    PromptMessage { role: PromptSystem, text: text, name: "", call_id: "" }
 
 // A user message.
 pub fn user(text: Str) -> PromptMessage
-    todo("prompt-nv.promptmsg.user")
+    PromptMessage { role: PromptUser, text: text, name: "", call_id: "" }
 
 // An assistant message.
 pub fn assistant(text: Str) -> PromptMessage
-    todo("prompt-nv.promptmsg.assistant")
+    PromptMessage { role: PromptAssistant, text: text, name: "", call_id: "" }
 
 // A tool result: what the tool returned, which tool it was, and which
 // call it answers.
@@ -131,23 +140,27 @@ pub fn assistant(text: Str) -> PromptMessage
 // and that is the caller's problem to have rather than this package's
 // to refuse.
 pub fn tool_result(name: Str, call_id: Str, text: Str) -> PromptMessage
-    todo("prompt-nv.promptmsg.tool_result")
+    PromptMessage { role: PromptTool, text: text, name: name, call_id: call_id }
 
 // A conversation of these messages.
 pub fn convo(messages: [PromptMessage]) -> PromptConvo
-    todo("prompt-nv.promptmsg.convo")
+    PromptConvo { messages: messages }
 
 // An empty conversation, to append to.
 pub fn empty_convo() -> PromptConvo
-    todo("prompt-nv.promptmsg.empty_convo")
+    PromptConvo { messages: [] }
 
 // The conversation with one more message on the end.
 pub fn push(c: PromptConvo, m: PromptMessage) -> PromptConvo
-    todo("prompt-nv.promptmsg.push")
+    var out = list.clone(c.messages)
+    list.push(out, m)
+    PromptConvo { messages: out }
 
 // The conversation with several more on the end, in order.
 pub fn extend(c: PromptConvo, ms: [PromptMessage]) -> PromptConvo
-    todo("prompt-nv.promptmsg.extend")
+    var out = list.clone(c.messages)
+    list.append(out, ms)
+    PromptConvo { messages: out }
 
 // The conversation with a system message at the front, replacing one
 // if there is already one there.
@@ -157,34 +170,87 @@ pub fn extend(c: PromptConvo, ms: [PromptMessage]) -> PromptConvo
 // (`PromptSystemNotFirst`).  The one call that makes the invariant
 // hard to break.
 pub fn with_system(c: PromptConvo, text: Str) -> PromptConvo
-    todo("prompt-nv.promptmsg.with_system")
+    let m = system_message(text)
+    let msgs = c.messages
+    var out: [PromptMessage] = [m]
+    // A system message at the front is replaced rather than joined by
+    // a second one; anything else is left where it is.
+    var start = 0
+    if list.len(msgs) > 0
+        let first = list.get(msgs, 0)
+        if first.role == PromptSystem
+            start = 1
+    let rest = list.slice(msgs, start, list.len(msgs))
+    list.append(out, rest)
+    PromptConvo { messages: out }
 
 // How many turns.
 pub fn turn_count(c: PromptConvo) -> Int
-    todo("prompt-nv.promptmsg.turn_count")
+    list.len(c.messages)
 
 // The turns, oldest first.
 pub fn messages_of(c: PromptConvo) -> [PromptMessage]
-    todo("prompt-nv.promptmsg.messages_of")
+    // A copy: the answer to a plain return type may not be a list the
+    // caller could write back into `c` through (E2038).
+    list.clone(c.messages)
+
+// The index of the first turn with this role, or -1 when there is none.
+fn first_index(ms: [PromptMessage], r: PromptRole) -> Int
+    var found = 0 - 1
+    for i in 0..list.len(ms)
+        if found < 0
+            let m = list.get(ms, i)
+            if m.role == r
+                found = i
+    found
+
+// Whether any turn before `upto` has this role.
+fn role_before(ms: [PromptMessage], upto: Int, r: PromptRole) -> Bool
+    var found = false
+    for i in 0..upto
+        let m = list.get(ms, i)
+        if m.role == r
+            found = true
+    found
 
 // The system message, or `None`.
 pub fn system_of(c: PromptConvo) -> ?PromptMessage
-    todo("prompt-nv.promptmsg.system_of")
+    let msgs = c.messages
+    let at = first_index(msgs, PromptSystem)
+    if at < 0
+        None
+    else
+        Some(list.get(msgs, at))
 
 // Every turn but the system message, in order.
 //
 // What every truncation strategy operates on, because the system
 // message is the one thing none of them may drop.
 pub fn body_of(c: PromptConvo) -> [PromptMessage]
-    todo("prompt-nv.promptmsg.body_of")
+    let msgs = c.messages
+    let at = first_index(msgs, PromptSystem)
+    var out: [PromptMessage] = []
+    for i in 0..list.len(msgs)
+        if i != at
+            list.push(out, list.get(msgs, i))
+    out
 
 // The last turn, or `None`.
 pub fn last_of(c: PromptConvo) -> ?PromptMessage
-    todo("prompt-nv.promptmsg.last_of")
+    let msgs = c.messages
+    let n = list.len(msgs)
+    if n == 0
+        None
+    else
+        Some(list.get(msgs, n - 1))
 
 // The turns with this role, in order.
 pub fn with_role(c: PromptConvo, r: PromptRole) -> [PromptMessage]
-    todo("prompt-nv.promptmsg.with_role")
+    var out: [PromptMessage] = []
+    for m in c.messages
+        if m.role == r
+            list.push(out, m)
+    out
 
 // Check the conversation against the rules every chat family assumes.
 //
@@ -209,7 +275,24 @@ pub fn with_role(c: PromptConvo, r: PromptRole) -> [PromptMessage]
 //                   // : a conversation with no message in it
 // ```
 pub fn check(c: PromptConvo) -> Result<Int, PromptFault>
-    todo("prompt-nv.promptmsg.check")
+    let msgs = c.messages
+    let n = list.len(msgs)
+    if n == 0
+        return Err(PromptEmptyConversation)
+    var i = 0
+    while i < n
+        let m = list.get(msgs, i)
+        if m.role == PromptSystem and i > 0
+            return Err(PromptSystemNotFirst(i))
+        i = i + 1
+    var k = 0
+    while k < n
+        let m = list.get(msgs, k)
+        if m.role == PromptTool
+            if not role_before(msgs, k, PromptAssistant)
+                return Err(PromptOrphanToolResult(k))
+        k = k + 1
+    Ok(n)
 
 // How many characters the whole conversation's text is.
 //
@@ -219,4 +302,7 @@ pub fn check(c: PromptConvo) -> Result<Int, PromptFault>
 // characters-per-token ratio a caller measures once and estimates
 // with.
 pub fn char_count(c: PromptConvo) -> Int
-    todo("prompt-nv.promptmsg.char_count")
+    var total = 0
+    for m in c.messages
+        total = total + list.len(str.chars(m.text))
+    total

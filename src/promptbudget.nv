@@ -1,8 +1,6 @@
 // promptbudget.nv — how many tokens a conversation costs, and what to
 // drop when it costs too many.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // THE LOAD-BEARING INTERFACE OF THE PACKAGE IS THE COUNTER:
 //
 //     count: fn(Str) -> Int
@@ -44,6 +42,10 @@
 // halfway through a long conversation does not fail, it changes
 // behaviour, and that is far harder to notice.
 
+use promptchat
+use promptfault
+use promptmsg
+
 // What to drop when a conversation does not fit.
 //
 // Three, named, because the choice is a product decision with visible
@@ -84,13 +86,191 @@ pub enum PromptTruncation
     // been relying on it.
     PromptHeadTail
 
+// A message of this role with no text at all, for measuring what a
+// family's markers cost with nothing in between them.
+fn empty_message(r: PromptRole) -> PromptMessage
+    PromptMessage { role: r, text: "", name: "", call_id: "" }
+
+// Every position in a body of this length, oldest first.
+fn all_positions(n: Int) -> [Int]
+    var out: [Int] = []
+    var i = 0
+    while i < n
+        list.push(out, i)
+        i = i + 1
+    out
+
+// Where the conversation's system message sits, or -1 when it has
+// none.  The body is the conversation with that one turn left out, so
+// this is what turns a body position into a position in the whole
+// conversation.
+fn system_position(c: PromptConvo) -> Int
+    var found = 0 - 1
+    var i = 0
+    for m in c.messages
+        if found < 0
+            if m.role == PromptSystem
+                found = i
+        i = i + 1
+    found
+
+// The conversation holding the system message, when there is one, and
+// the body turns at these positions, in order.  The one place a
+// truncated conversation is built, so no strategy can drop the system
+// message by accident.
+fn select(c: PromptConvo, keep: [Int]) -> PromptConvo
+    let body = promptmsg.body_of(c)
+    var ms: [PromptMessage] = []
+    for m in c.messages
+        if m.role == PromptSystem
+            list.push(ms, m)
+    for k in keep
+        list.push(ms, list.get(body, k))
+    promptmsg.convo(ms)
+
+// What this selection costs, judged the way `convo_tokens` judges the
+// whole conversation — opening, closing and all.  Never called with a
+// selection that leaves the conversation empty.
+fn cost_of(family: PromptChatFamily, c: PromptConvo, keep: [Int],
+           count: fn(Str) -> Int) -> Result<Int, PromptFault>
+    let picked = select(c, keep)
+    convo_tokens(family, picked, count)
+
+// The first `head` body turns and the last `tail`, in order, and
+// without a turn counted twice when the two ends overlap.
+fn ends_positions(n: Int, head: Int, tail: Int) -> [Int]
+    var out: [Int] = []
+    var h = head
+    if h < 0
+        h = 0
+    if h > n
+        h = n
+    var i = 0
+    while i < h
+        list.push(out, i)
+        i = i + 1
+    var lo = n - tail
+    if lo < 0
+        lo = 0
+    if lo < h
+        lo = h
+    while lo < n
+        list.push(out, lo)
+        lo = lo + 1
+    out
+
+// The oldest-first drop: whole turns off the front of the body until
+// it fits.  Stops at the floor — the system message when there is one,
+// one body turn when there is not — because a conversation with no
+// turn at all is `PromptNothingLeft` and not a smaller prompt.
+fn keep_drop_oldest(family: PromptChatFamily, c: PromptConvo, budget: Int,
+                    count: fn(Str) -> Int) -> Result<[Int], PromptFault>
+    let n = list.len(promptmsg.body_of(c))
+    var floor = 1
+    match promptmsg.system_of(c)
+        Some(_) =>
+            floor = 0
+        None    =>
+            floor = 1
+    var keep = all_positions(n)
+    loop
+        if cost_of(family, c, keep, count)! <= budget
+            break
+        if list.len(keep) <= floor
+            break
+        keep = list.drop(keep, 1)
+    Ok(keep)
+
+// The balanced choice `fit`'s `PromptHeadTail` makes: as many turns off
+// each end as fit, one from each end per round so neither end runs far
+// ahead, stopping when neither end can grow.
+//
+// THE TAIL IS TRIED FIRST IN EACH ROUND, and that is the one ordering
+// decision here.  When only one more turn fits, the turn that must not
+// be lost is the newest one — it is the question being answered — while
+// the opening is what the caller chose this strategy for and comes back
+// as soon as there is room for it.  Tried the other way round, a tight
+// budget keeps the two oldest turns of the body and drops the newest,
+// which is the one shape of truncation a model answers wrongly rather
+// than briefly.
+fn keep_head_tail_auto(family: PromptChatFamily, c: PromptConvo, budget: Int,
+                       count: fn(Str) -> Int) -> Result<[Int], PromptFault>
+    let n = list.len(promptmsg.body_of(c))
+    var h = 0
+    var t = 0
+    loop
+        var grew = false
+        if h + t < n
+            let cand = ends_positions(n, h, t + 1)
+            if cost_of(family, c, cand, count)! <= budget
+                t = t + 1
+                grew = true
+        if h + t < n
+            let cand = ends_positions(n, h + 1, t)
+            if cost_of(family, c, cand, count)! <= budget
+                h = h + 1
+                grew = true
+        if not grew
+            break
+    Ok(ends_positions(n, h, t))
+
+// The system message, one user turn holding the summary, and the body
+// turns from `from` on: the summary slot's shape, which always has at
+// least the summary turn in it.
+fn summary_select(c: PromptConvo, summary: Str, from: Int) -> PromptConvo
+    let body = promptmsg.body_of(c)
+    var ms: [PromptMessage] = []
+    for m in c.messages
+        if m.role == PromptSystem
+            list.push(ms, m)
+    let note = promptmsg.user(summary)
+    list.push(ms, note)
+    for i in from..list.len(body)
+        list.push(ms, list.get(body, i))
+    promptmsg.convo(ms)
+
+// The judgement every strategy ends with: a conversation with no turn
+// at all, one that is still too large, or the answer.
+fn finish(family: PromptChatFamily, c: PromptConvo, keep: [Int], budget: Int,
+          count: fn(Str) -> Int) -> Result<PromptConvo, PromptFault>
+    let picked = select(c, keep)
+    if promptmsg.turn_count(picked) == 0
+        return Err(PromptNothingLeft)
+    let want = convo_tokens(family, picked, count)!
+    if want > budget
+        return Err(PromptDoesNotFit(want, budget))
+    Ok(picked)
+
+// The body positions this selection dropped, as positions in the whole
+// conversation.
+fn dropped_positions(c: PromptConvo, keep: [Int]) -> [Int]
+    let n = list.len(promptmsg.body_of(c))
+    let sys_at = system_position(c)
+    var out: [Int] = []
+    var i = 0
+    while i < n
+        if not list.contains(keep, i)
+            var at = i
+            if sys_at >= 0 and i >= sys_at
+                at = i + 1
+            list.push(out, at)
+        i = i + 1
+    out
+
 // The strategy's name: "drop-oldest", "summary-slot", "head-tail".
 pub fn strategy_name(s: PromptTruncation) -> Str
-    todo("prompt-nv.promptbudget.strategy_name")
+    match s
+        PromptDropOldest  => "drop-oldest"
+        PromptSummarySlot => "summary-slot"
+        PromptHeadTail    => "head-tail"
 
 // The strategy a name spells.
 pub fn strategy_of_name(name: Str) -> ?PromptTruncation
-    todo("prompt-nv.promptbudget.strategy_of_name")
+    match name
+        "drop-oldest"  => Some(PromptDropOldest)
+        "summary-slot" => Some(PromptSummarySlot)
+        "head-tail"    => Some(PromptHeadTail)
+        _              => None
 
 // How many tokens one message costs, RENDERED.
 //
@@ -114,7 +294,8 @@ pub fn strategy_of_name(name: Str) -> ?PromptTruncation
 // ```
 pub fn message_tokens(family: PromptChatFamily, m: PromptMessage,
                       count: fn(Str) -> Int) -> Result<Int, PromptFault>
-    todo("prompt-nv.promptbudget.message_tokens")
+    let s = promptchat.render_message(family, m)!
+    Ok(count(s))
 
 // How many tokens a whole conversation costs, rendered.
 //
@@ -124,7 +305,14 @@ pub fn message_tokens(family: PromptChatFamily, m: PromptMessage,
 // with a context window.
 pub fn convo_tokens(family: PromptChatFamily, c: PromptConvo,
                     count: fn(Str) -> Int) -> Result<Int, PromptFault>
-    todo("prompt-nv.promptbudget.convo_tokens")
+    // The whole render is what a conversation actually costs, so the
+    // separators between turns are counted too — a raw conversation is
+    // its turns plus the newlines between them, where summing the
+    // per-turn renders would miss one newline per turn.
+    let rendered = promptchat.render_chat(family, c, false)!
+    let opening = count(promptchat.bos_token(family))
+    let closing = count(promptchat.generation_prefix(family))
+    Ok(count(rendered) + opening + closing)
 
 // What each turn costs, in order.
 //
@@ -134,7 +322,11 @@ pub fn convo_tokens(family: PromptChatFamily, c: PromptConvo,
 // question somebody asks once a week.
 pub fn turn_tokens(family: PromptChatFamily, c: PromptConvo,
                    count: fn(Str) -> Int) -> Result<[Int], PromptFault>
-    todo("prompt-nv.promptbudget.turn_tokens")
+    var out: [Int] = []
+    for m in c.messages
+        let s = promptchat.render_message(family, m)!
+        list.push(out, count(s))
+    Ok(out)
 
 // How many tokens the family spends on ONE turn of this role, beyond
 // its text.
@@ -145,7 +337,12 @@ pub fn turn_tokens(family: PromptChatFamily, c: PromptConvo,
 // messages multiplies by its expected turn count.
 pub fn turn_overhead(family: PromptChatFamily, r: PromptRole,
                      count: fn(Str) -> Int) -> Result<Int, PromptFault>
-    todo("prompt-nv.promptbudget.turn_overhead")
+    // What the markers cost beyond the text, so an empty turn's render
+    // measured against the empty string itself.  The subtraction is
+    // what makes a raw family zero for every counter, including one
+    // that charges for the empty string.
+    let bare = promptchat.render_message(family, empty_message(r))!
+    Ok(count(bare) - count(""))
 
 // Whether a conversation fits a budget.
 //
@@ -153,7 +350,8 @@ pub fn turn_overhead(family: PromptChatFamily, r: PromptRole,
 // common case is that it fits and nothing should be rebuilt.
 pub fn fits(family: PromptChatFamily, c: PromptConvo, budget: Int,
             count: fn(Str) -> Int) -> Result<Bool, PromptFault>
-    todo("prompt-nv.promptbudget.fits")
+    let total = convo_tokens(family, c, count)!
+    Ok(total <= budget)
 
 // The conversation cut down to fit the budget.
 //
@@ -171,7 +369,19 @@ pub fn fits(family: PromptChatFamily, c: PromptConvo, budget: Int,
 // truncating would not find out from its output.
 pub fn fit(family: PromptChatFamily, c: PromptConvo, budget: Int, strategy: PromptTruncation,
            count: fn(Str) -> Int) -> Result<PromptConvo, PromptFault>
-    todo("prompt-nv.promptbudget.fit")
+    if budget <= 0
+        return Err(PromptBadBudget(budget))
+    if strategy == PromptSummarySlot
+        return Err(PromptNoSummary)
+    let ok = fits(family, c, budget, count)!
+    if ok
+        return Ok(c)
+    var keep: [Int] = []
+    if strategy == PromptDropOldest
+        keep = keep_drop_oldest(family, c, budget, count)!
+    else
+        keep = keep_head_tail_auto(family, c, budget, count)!
+    finish(family, c, keep, budget, count)
 
 // `PromptSummarySlot`, with the summary the caller wrote.
 //
@@ -182,7 +392,27 @@ pub fn fit(family: PromptChatFamily, c: PromptConvo, budget: Int, strategy: Prom
 // instruction about it.
 pub fn fit_with_summary(family: PromptChatFamily, c: PromptConvo, budget: Int, summary: Str,
                         count: fn(Str) -> Int) -> Result<PromptConvo, PromptFault>
-    todo("prompt-nv.promptbudget.fit_with_summary")
+    if budget <= 0
+        return Err(PromptBadBudget(budget))
+    let ok = fits(family, c, budget, count)!
+    if ok
+        return Ok(c)
+    let n = list.len(promptmsg.body_of(c))
+    var from = 0
+    var picked = summary_select(c, summary, from)
+    loop
+        if convo_tokens(family, picked, count)! <= budget
+            break
+        if from >= n
+            break
+        from = from + 1
+        picked = summary_select(c, summary, from)
+    // The summary turn is not droppable, so the answer is never
+    // `PromptNothingLeft`: it is either this or still too large.
+    let want = convo_tokens(family, picked, count)!
+    if want > budget
+        return Err(PromptDoesNotFit(want, budget))
+    Ok(picked)
 
 // `PromptHeadTail` with the two ends stated.
 //
@@ -194,7 +424,14 @@ pub fn fit_with_summary(family: PromptChatFamily, c: PromptConvo, budget: Int, s
 // because the strategy has nothing left to drop.
 pub fn fit_head_tail(family: PromptChatFamily, c: PromptConvo, budget: Int, head: Int, tail: Int,
                      count: fn(Str) -> Int) -> Result<PromptConvo, PromptFault>
-    todo("prompt-nv.promptbudget.fit_head_tail")
+    if budget <= 0
+        return Err(PromptBadBudget(budget))
+    let ok = fits(family, c, budget, count)!
+    if ok
+        return Ok(c)
+    let n = list.len(promptmsg.body_of(c))
+    let keep = ends_positions(n, head, tail)
+    finish(family, c, keep, budget, count)
 
 // Which turns a `fit` would drop, as positions in the original
 // conversation.
@@ -206,7 +443,25 @@ pub fn fit_head_tail(family: PromptChatFamily, c: PromptConvo, budget: Int, head
 // then `fit_with_summary`.
 pub fn dropped_by(family: PromptChatFamily, c: PromptConvo, budget: Int, strategy: PromptTruncation,
                   count: fn(Str) -> Int) -> Result<[Int], PromptFault>
-    todo("prompt-nv.promptbudget.dropped_by")
+    if budget <= 0
+        return Err(PromptBadBudget(budget))
+    if strategy == PromptSummarySlot
+        // Which turns a summary replaces depends on how long the
+        // summary is, and this call does not have one.
+        return Err(PromptNoSummary)
+    let ok = fits(family, c, budget, count)!
+    var keep: [Int] = []
+    if ok
+        // It already fits, so nothing is about to go.
+        return Ok(keep)
+    if strategy == PromptDropOldest
+        keep = keep_drop_oldest(family, c, budget, count)!
+    else
+        keep = keep_head_tail_auto(family, c, budget, count)!
+    // The judgement `fit` makes, so the two cannot disagree about
+    // whether this budget can be met at all.
+    finish(family, c, keep, budget, count)!
+    Ok(dropped_positions(c, keep))
 
 // A counter that answers the character count.
 //
@@ -217,7 +472,10 @@ pub fn dropped_by(family: PromptChatFamily, c: PromptConvo, budget: Int, strateg
 // is wrong by a factor of about four in English and much more in any
 // language whose script is not Latin.
 pub fn char_counter(text: Str) -> Int
-    todo("prompt-nv.promptbudget.char_counter")
+    // Code points, not bytes: the denominator of a characters-per-token
+    // ratio is a character count, and `str.len` would answer five for
+    // "café" where a tokenizer sees four characters.
+    list.len(str.chars(text))
 
 // How many tokens the budget has left after a conversation.
 //
@@ -227,4 +485,5 @@ pub fn char_counter(text: Str) -> Int
 // Negative when it does not fit.
 pub fn headroom(family: PromptChatFamily, c: PromptConvo, budget: Int,
                 count: fn(Str) -> Int) -> Result<Int, PromptFault>
-    todo("prompt-nv.promptbudget.headroom")
+    let total = convo_tokens(family, c, count)!
+    Ok(budget - total)

@@ -3,9 +3,6 @@
 // few-shot sets in both shapes, and the invariants every chat family
 // assumes.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: prompt-nv.<module>.<fn>`.
-//
 // WHERE THE NUMBERS AND STRINGS COME FROM.  The template behaviour is
 // this package's own and the suite states it directly; the single-pass
 // case is written out in full because it is the one property somebody
@@ -17,9 +14,8 @@
 // result after an assistant turn — are what every chat template
 // assumes and none of them states.
 //
-// THE REFERENCE IMPLEMENTATION IS THE ORACLE for the few-shot shape,
-// and it arrives beside this file as a generated run when the bodies
-// land: the same example sets rendered by `transformers`'
+// THE REFERENCE IMPLEMENTATION IS THE ORACLE for the few-shot shape:
+// the same example sets rendered by `transformers`'
 // `apply_chat_template` over the three families, compared string for
 // string.
 
@@ -74,12 +70,12 @@ fn test_the_placeholder_syntax_is_narrow_and_that_is_the_decision() [io]
     test.case("a name is letters, digits and underscore")
     test.assert(promptmpl.is_variable_name("name"))
     test.assert(promptmpl.is_variable_name("user_name_2"))
-    test.assert(promptmpl.is_variable_name("") == false)
+    test.assert(not promptmpl.is_variable_name(""))
 
     test.case("and a dot or a pipe would be a template LANGUAGE, which this is not")
-    test.assert(promptmpl.is_variable_name("user.name") == false)
-    test.assert(promptmpl.is_variable_name("name | upper") == false)
-    test.assert(promptmpl.is_variable_name("a b") == false)
+    test.assert(not promptmpl.is_variable_name("user.name"))
+    test.assert(not promptmpl.is_variable_name("name | upper"))
+    test.assert(not promptmpl.is_variable_name("a b"))
 
     test.case("a template with a bad name is refused, and the name is in the fault")
     match promptmpl.check(promptmpl.template(PromptUser, "hello {{user.name}}"))
@@ -269,6 +265,6 @@ fn test_a_conversation_is_checked_against_what_every_family_assumes() [io]
     test.case("and a fitting fault is not an authoring one")
     // A serving loop fails the request on an authoring fault and drops
     // more and retries on a fitting one.
-    test.assert(promptfault.is_authoring(PromptDoesNotFit(9000, 4096)) == false)
-    test.assert(promptfault.is_authoring(PromptNothingLeft) == false)
+    test.assert(not promptfault.is_authoring(PromptDoesNotFit(9000, 4096)))
+    test.assert(not promptfault.is_authoring(PromptNothingLeft))
     test.assert(promptfault.is_authoring(PromptUnboundVariable("name")))
