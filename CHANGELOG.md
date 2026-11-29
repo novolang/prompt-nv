@@ -4,6 +4,13 @@ Every published version, newest first.  This file is on the publish
 allow-list, so it travels with the package: it is the only thing a
 consumer deciding whether to upgrade can read.
 
+## 0.1.1 — 2026-11-29
+
+### Changed
+
+- The private `is_name_char` of `promptmpl` is `ascii.is_ident`, 11 lines.  No signature or answer of the package changed.
+- The toolchain floor is 0.26.3, the release that has these calls.
+
 ## 0.1.0 — 2026-10-29
 
 The **implementation**.  Every `todo()` body in the five modules is

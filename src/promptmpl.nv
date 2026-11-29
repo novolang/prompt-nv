@@ -82,17 +82,6 @@ struct Placeholder
     end: Int
     name: Str
 
-// Whether a byte is one a variable name is made of: a letter, a digit
-// or an underscore, all ASCII.
-fn is_name_char(b: Int) -> Bool
-    if b >= 97 and b <= 122
-        return true
-    if b >= 65 and b <= 90
-        return true
-    if b >= 48 and b <= 57
-        return true
-    b == 95
-
 // The byte offset of the next `{{` at or after `from`, or -1.
 fn next_open(text: Str, from: Int) -> Int
     match str.index_from(text, "{{", from)
@@ -171,7 +160,7 @@ pub fn is_variable_name(name: Str) -> Bool
         // In range by the loop's own bound; a `None` answers 0, which
         // is not a name character.
         let b = str.byte_at(name, i) ?? 0
-        if not is_name_char(b)
+        if not ascii.is_ident(b)
             ok = false
         i = i + 1
     ok

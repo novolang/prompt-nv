@@ -1,6 +1,6 @@
 [package]
 name        = "prompt-nv"
-version     = "0.1.0"
+version     = "0.1.1"
 description = "Prompts as values: templates with named variables and single-pass substitution, roles including tool turns, few-shot example sets, a token budget enforced through a count function the caller supplies, three named truncation strategies, and the chat-template families local models are trained on — ChatML, Llama-3 and Mistral instruct — rendered to the single string a model file's template metadata asks for.  No client, no tokenizer, no network."
 license     = "Apache-2.0"
 
@@ -31,7 +31,7 @@ category    = "ai"
 tags        = ["prompt", "template", "chatml", "llama", "mistral", "tokens", "few-shot", "sans-io"]
 repository  = "https://github.com/novolang/prompt-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.20.2"
+novo        = ">= 0.26.3"
 
 # A library: no `main`, so `novo pkg build` type-checks and
 # effect-checks every module under `src/` and writes no binary.
